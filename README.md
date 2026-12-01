@@ -140,7 +140,7 @@ This project implements an MCP server that exposes tools for querying and managi
 
 ## Available Tools
 
-Both hosts expose the same 57 tools. All tools accept an optional `organization` selector; see [Multiple Organizations / PATs](#multiple-organizations--pats).
+Both hosts expose the same 58 tools. All tools accept an optional `organization` selector; see [Multiple Organizations / PATs](#multiple-organizations--pats).
 
 ### Work Item Tools
 
@@ -206,6 +206,7 @@ These queries are read-only. `get_refs` defaults to `filter: "tags/"`; use `"hea
 | `create_pull_request` | Creates a new pull request with title, description, source/target branches, draft flag, reviewers, and linked work items |
 | `update_pull_request` | Updates an existing pull request title, description, target branch, status, or draft flag |
 | `set_pull_request_auto_complete` | Explicitly enables or disables auto-complete, with optional merge strategy and source branch deletion |
+| `complete_pull_request_with_policy_override` | Requests immediate completion of an active PR with branch policy override and a recorded reason |
 | `get_policy_configurations` | Pages through effective policies for an exact repository and target branch, including inherited rules |
 | `get_pull_request_policy_evaluations` | Pages through policy evaluation statuses and configurations for an existing PR |
 
@@ -238,6 +239,25 @@ The tool uses the authenticated identity for the selected organization. Azure De
 `mergeStrategy` accepts `noFastForward`, `squash`, `rebase`, or `rebaseMerge` (case-insensitive). Omit it to keep the existing strategy, defaulting to `noFastForward` when none is configured. Omit `deleteSourceBranch` to keep its existing value. The `project` and `organization` arguments follow the usual configured defaults.
 
 To cancel auto-complete, pass `"enabled": false` and omit the merge and deletion options. PR responses expose `autoCompleteEnabled`, `autoCompleteSetBy`, `autoCompleteSetById`, `mergeStrategy`, and `deleteSourceBranch` so clients can verify the resulting state and options. Other PR tools do not enable auto-complete implicitly.
+
+#### Pull request completion with policy override
+
+Call `complete_pull_request_with_policy_override` when the user explicitly requests a merge with branch policy override and provides a reason. The PR must be active and ready for review. Azure DevOps records the reason and enforces the **Bypass policies when completing pull requests** permission for the identity configured for the selected organization. Use a PAT with Code (Read & Write). [Azure DevOps permissions](https://learn.microsoft.com/en-us/azure/devops/repos/git/branch-permissions?view=azure-devops)
+
+```json
+{
+  "repositoryNameOrId": "my-repo",
+  "pullRequestId": 123,
+  "bypassReason": "Approved incident remediation under INC-12345",
+  "mergeStrategy": "squash",
+  "project": "my-project",
+  "organization": "primary"
+}
+```
+
+The tool uses the PR's last calculated source commit for the completion request. `mergeStrategy` accepts `noFastForward`, `squash`, `rebase`, or `rebaseMerge`. Omitting it uses the saved strategy or defaults to `noFastForward`. The source branch is retained unless `deleteSourceBranch` is `true`.
+
+`completed` reflects the status Azure DevOps returned. If it is `false`, inspect `pullRequest.status` and `pullRequest.mergeStatus`, and use `get_pull_request` to check the final result. [Azure DevOps PR update API](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/update?view=azure-devops-rest-7.1)
 
 ### Wiki Tools
 

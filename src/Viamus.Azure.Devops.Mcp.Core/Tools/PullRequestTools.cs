@@ -512,15 +512,7 @@ public sealed class PullRequestTools
             return JsonSerializer.Serialize(new { error = "Merge strategy and source branch deletion options are only valid when enabling auto-complete" }, JsonOptions);
         }
 
-        var normalizedMergeStrategy = mergeStrategy?.Trim().ToLowerInvariant() switch
-        {
-            null => null,
-            "nofastforward" => "NoFastForward",
-            "squash" => "Squash",
-            "rebase" => "Rebase",
-            "rebasemerge" => "RebaseMerge",
-            _ => string.Empty
-        };
+        var normalizedMergeStrategy = NormalizeMergeStrategy(mergeStrategy);
         if (normalizedMergeStrategy == string.Empty)
         {
             return JsonSerializer.Serialize(new { error = "Unsupported merge strategy. Supported strategies are noFastForward, squash, rebase, and rebaseMerge" }, JsonOptions);
@@ -534,6 +526,56 @@ public sealed class PullRequestTools
         {
             success = true,
             message = $"Auto-complete {(enabled ? "enabled" : "disabled")} for pull request {pullRequest.PullRequestId}",
+            pullRequest
+        }, JsonOptions);
+    }
+
+    [McpServerTool(Name = "complete_pull_request_with_policy_override", ReadOnly = false, Destructive = true)]
+    [Description("Requests immediate completion of an active, non-draft pull request with Azure DevOps branch policy override. Call only when the user explicitly requests the override and supplies a reason. Azure DevOps checks the authenticated identity's Bypass policies when completing pull requests permission. Returns the current PR and merge statuses.")]
+    public async Task<string> CompletePullRequestWithPolicyOverride(
+        [Description("The repository name or ID")] string repositoryNameOrId,
+        [Description("The pull request ID")] int pullRequestId,
+        [Description("The required reason for overriding branch policies, recorded by Azure DevOps")] string bypassReason,
+        [Description("Merge strategy: noFastForward, squash, rebase, or rebaseMerge. Omit to use the saved strategy, or noFastForward when none is set.")] string? mergeStrategy = null,
+        [Description("Whether to delete the source branch after completion. Defaults to false.")] bool? deleteSourceBranch = null,
+        [Description("The project name (optional if default project is configured)")] string? project = null,
+        [Description("The Azure DevOps organization alias or URL (optional if default organization is configured)")] string? organization = null,
+        CancellationToken cancellationToken = default)
+    {
+        using var organizationScope = _organizationContextAccessor.Use(organization);
+        if (string.IsNullOrWhiteSpace(repositoryNameOrId))
+        {
+            return JsonSerializer.Serialize(new { error = "Repository name or ID is required" }, JsonOptions);
+        }
+
+        if (pullRequestId <= 0)
+        {
+            return JsonSerializer.Serialize(new { error = "Pull request ID must be a positive integer" }, JsonOptions);
+        }
+
+        if (string.IsNullOrWhiteSpace(bypassReason))
+        {
+            return JsonSerializer.Serialize(new { error = "A reason for overriding branch policies is required" }, JsonOptions);
+        }
+
+        var normalizedMergeStrategy = NormalizeMergeStrategy(mergeStrategy);
+        if (normalizedMergeStrategy == string.Empty)
+        {
+            return JsonSerializer.Serialize(new { error = "Unsupported merge strategy. Supported strategies are noFastForward, squash, rebase, and rebaseMerge" }, JsonOptions);
+        }
+
+        var pullRequest = await _azureDevOpsService.CompletePullRequestWithPolicyOverrideAsync(
+            repositoryNameOrId, pullRequestId, bypassReason.Trim(), normalizedMergeStrategy,
+            deleteSourceBranch, project, cancellationToken);
+
+        var completed = string.Equals(pullRequest.Status, "Completed", StringComparison.OrdinalIgnoreCase);
+        return JsonSerializer.Serialize(new
+        {
+            success = true,
+            completed,
+            message = completed
+                ? $"Pull request {pullRequest.PullRequestId} completed with policy override"
+                : $"Azure DevOps returned pull request {pullRequest.PullRequestId} with status {pullRequest.Status} and merge status {pullRequest.MergeStatus} after the policy override request",
             pullRequest
         }, JsonOptions);
     }
@@ -579,6 +621,17 @@ public sealed class PullRequestTools
             pullRequests
         }, JsonOptions);
     }
+
+    private static string? NormalizeMergeStrategy(string? mergeStrategy) =>
+        mergeStrategy?.Trim().ToLowerInvariant() switch
+        {
+            null => null,
+            "nofastforward" => "NoFastForward",
+            "squash" => "Squash",
+            "rebase" => "Rebase",
+            "rebasemerge" => "RebaseMerge",
+            _ => string.Empty
+        };
 
     private static string? NormalizePullRequestStatus(string? status)
     {

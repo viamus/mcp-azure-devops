@@ -552,6 +552,26 @@ public partial interface IAzureDevOpsService
         string? project = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Requests completion of an active, non-draft pull request using Azure DevOps policy override.
+    /// </summary>
+    /// <param name="repositoryNameOrId">The repository name or ID.</param>
+    /// <param name="pullRequestId">The pull request ID.</param>
+    /// <param name="bypassReason">The required reason for bypassing the branch policies.</param>
+    /// <param name="mergeStrategy">Optional strategy: NoFastForward, Squash, Rebase, or RebaseMerge.</param>
+    /// <param name="deleteSourceBranch">Whether to delete the source branch after completion. Defaults to false.</param>
+    /// <param name="project">The project name (optional if default project is configured).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The pull request status returned by Azure DevOps.</returns>
+    Task<PullRequestDto> CompletePullRequestWithPolicyOverrideAsync(
+        string repositoryNameOrId,
+        int pullRequestId,
+        string bypassReason,
+        string? mergeStrategy = null,
+        bool? deleteSourceBranch = null,
+        string? project = null,
+        CancellationToken cancellationToken = default);
+
     #endregion
 
     #region Pipeline/Build Operations
