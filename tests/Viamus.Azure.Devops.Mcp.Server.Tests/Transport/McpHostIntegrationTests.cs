@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -67,6 +68,11 @@ public sealed class McpHostIntegrationTests
             .EnumerateArray().Select(parameter => parameter.GetString()));
         Assert.Equal("boolean", autoComplete.JsonSchema.GetProperty("properties")
             .GetProperty("enabled").GetProperty("type").GetString());
+        var policyOverride = Assert.Single(tools, tool => tool.Name == "complete_pull_request_with_policy_override");
+        Assert.False(policyOverride.ProtocolTool.Annotations?.ReadOnlyHint);
+        Assert.True(policyOverride.ProtocolTool.Annotations?.DestructiveHint);
+        Assert.Equal(new[] { "bypassReason", "pullRequestId", "repositoryNameOrId" }, policyOverride.JsonSchema
+            .GetProperty("required").EnumerateArray().Select(parameter => parameter.GetString()).OrderBy(name => name));
         (string Name, string[] Required)[] readOnlyContracts =
         [
             ("get_refs", ["repositoryNameOrId"]),
@@ -182,6 +188,34 @@ public sealed class McpHostIntegrationTests
         Assert.False(payload.RootElement.GetProperty("pullRequest").GetProperty("autoCompleteEnabled").GetBoolean());
         service.Verify(value => value.SetPullRequestAutoCompleteAsync(
             "repo", 123, false, null, null, null, It.IsAny<CancellationToken>()), Times.Once);
+        service.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Http_PolicyOverride_RequiresReasonAndReportsAzureDevOpsPermissionDenial()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var service = new Mock<IAzureDevOpsService>(MockBehavior.Strict);
+        service.Setup(value => value.CompletePullRequestWithPolicyOverrideAsync(
+                "repo", 123, "Urgent rollback", null, null, null, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("Azure DevOps denied the bypass permission", null, HttpStatusCode.Forbidden));
+        await using var host = await StartHttpMcpServer("https://dev.azure.com/test", timeout.Token, service.Object);
+        await using var client = await McpClientFactory.CreateAsync(new SseClientTransport(new SseClientTransportOptions
+        {
+            Endpoint = GetAddress(host),
+            UseStreamableHttp = true
+        }), cancellationToken: timeout.Token);
+
+        const string tool = "complete_pull_request_with_policy_override";
+        var arguments = new Dictionary<string, object?> { ["repositoryNameOrId"] = "repo", ["pullRequestId"] = 123 };
+        var missingReason = await client.CallToolAsync(tool, arguments, cancellationToken: timeout.Token);
+        AssertError(missingReason, "INVALID_ARGUMENT");
+        service.VerifyNoOtherCalls();
+
+        arguments["bypassReason"] = "Urgent rollback";
+        var forbidden = await client.CallToolAsync(tool, arguments, cancellationToken: timeout.Token);
+        AssertError(forbidden, "AZURE_DEVOPS_FORBIDDEN");
+        service.VerifyAll();
         service.VerifyNoOtherCalls();
     }
 
