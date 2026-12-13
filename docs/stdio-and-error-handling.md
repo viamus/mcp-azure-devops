@@ -1,6 +1,6 @@
 # STDIO setup and error handling
 
-This guide covers the .NET STDIO host, configuration shared with HTTP, and recovery from Azure DevOps tool failures. See the [README tool catalog](../README.md#available-tools) for all 49 tools.
+This guide covers the .NET STDIO host, configuration shared with HTTP, and recovery from Azure DevOps tool failures. See the [README tool catalog](../README.md#available-tools) for the full list of tools.
 
 ## Choose a transport
 
