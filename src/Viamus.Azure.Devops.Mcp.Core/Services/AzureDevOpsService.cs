@@ -779,6 +779,144 @@ public sealed partial class AzureDevOpsService : IAzureDevOpsService, IDisposabl
         }
     }
 
+    public async Task<WorkItemCommentWithImageDto> AddWorkItemCommentWithImageAsync(
+        int workItemId,
+        string comment,
+        string imageFileName,
+        byte[] imageContent,
+        string? altText = null,
+        string format = "html",
+        string? project = null,
+        CancellationToken cancellationToken = default)
+    {
+        Guid? attachmentId = null;
+        var linked = false;
+        var uploadStarted = false;
+        try
+        {
+            var projectName = project ?? DefaultProject;
+            var commentFormat = format.Trim().ToLowerInvariant() switch
+            {
+                "html" => CommentFormat.Html,
+                "markdown" => CommentFormat.Markdown,
+                _ => throw new ArgumentException("Comment format must be 'html' or 'markdown'.", nameof(format))
+            };
+
+            // Verify the destination before uploading bytes. Resolve the project from
+            // the item when neither the caller nor the organization supplies one.
+            var client = await GetWitClientAsync(cancellationToken);
+            string[] fields = ["System.TeamProject"];
+            var item = string.IsNullOrWhiteSpace(projectName)
+                ? await client.GetWorkItemAsync(id: workItemId, fields: fields, cancellationToken: cancellationToken)
+                : await client.GetWorkItemAsync(project: projectName, id: workItemId, fields: fields, cancellationToken: cancellationToken);
+            if (item.Id != workItemId || !item.Fields.TryGetValue("System.TeamProject", out var teamProject)
+                || teamProject is not string actualProject || string.IsNullOrWhiteSpace(actualProject)
+                || (!string.IsNullOrWhiteSpace(projectName) && !string.Equals(projectName, actualProject, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new ArgumentException("The work item project could not be confirmed.", nameof(project));
+            }
+            projectName = actualProject;
+
+            using var imageStream = new MemoryStream(imageContent, writable: false);
+            uploadStarted = true;
+            var uploadedAttachment = await client.CreateAttachmentAsync(
+                uploadStream: imageStream,
+                project: projectName,
+                fileName: imageFileName,
+                cancellationToken: cancellationToken);
+
+            attachmentId = uploadedAttachment.Id;
+            if (string.IsNullOrWhiteSpace(uploadedAttachment.Url))
+            {
+                throw new InvalidOperationException("Azure DevOps uploaded the image without returning an attachment URL.");
+            }
+
+            var attachmentComment = $"Image embedded in work item comment: {imageFileName}";
+            var patchDocument = new JsonPatchDocument
+            {
+                new JsonPatchOperation
+                {
+                    Operation = Operation.Add,
+                    Path = "/relations/-",
+                    Value = new
+                    {
+                        rel = "AttachedFile",
+                        url = uploadedAttachment.Url,
+                        attributes = new { comment = attachmentComment }
+                    }
+                }
+            };
+
+            await client.UpdateWorkItemAsync(
+                document: patchDocument,
+                id: workItemId,
+                project: projectName,
+                cancellationToken: cancellationToken);
+
+            linked = true;
+            var imageAltText = string.IsNullOrWhiteSpace(altText)
+                ? Path.GetFileNameWithoutExtension(imageFileName)
+                : altText.Trim();
+            var commentWithImage = BuildCommentWithImage(
+                comment,
+                uploadedAttachment.Url,
+                imageAltText,
+                commentFormat);
+            var request = new CommentCreate { Text = commentWithImage };
+            var createdComment = await client.AddWorkItemCommentAsync(
+                request: request,
+                project: projectName,
+                workItemId: workItemId,
+                format: commentFormat,
+                cancellationToken: cancellationToken);
+
+            return new WorkItemCommentWithImageDto
+            {
+                WorkItemId = workItemId,
+                Format = commentFormat.ToString(),
+                Attachment = new WorkItemAttachmentDto
+                {
+                    Id = uploadedAttachment.Id,
+                    Name = imageFileName,
+                    Size = imageContent.LongLength,
+                    Comment = attachmentComment,
+                    Url = uploadedAttachment.Url
+                },
+                Comment = MapToCommentDto(createdComment, workItemId)
+            };
+        }
+        catch (Exception ex)
+        {
+            LogOperationError(ex, "Error adding image comment to work item {WorkItemId}", workItemId);
+            if (uploadStarted && !cancellationToken.IsCancellationRequested)
+                throw new ImageCommentWriteException(workItemId, attachmentId, linked, ex);
+            throw;
+        }
+    }
+
+    private static string BuildCommentWithImage(
+        string comment,
+        string imageUrl,
+        string altText,
+        CommentFormat format)
+    {
+        var trimmedComment = comment.TrimEnd();
+
+        if (format == CommentFormat.Html)
+        {
+            var encodedUrl = System.Net.WebUtility.HtmlEncode(imageUrl);
+            var encodedAltText = System.Net.WebUtility.HtmlEncode(altText);
+            return $"{trimmedComment}<p><img src=\"{encodedUrl}\" alt=\"{encodedAltText}\" /></p>";
+        }
+
+        var escapedAltText = altText
+            .ReplaceLineEndings(" ")
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("[", "\\[", StringComparison.Ordinal)
+            .Replace("]", "\\]", StringComparison.Ordinal);
+        return $"{trimmedComment}\n\n![{escapedAltText}]({imageUrl})";
+    }
+
     public async Task<WorkItemCommentsResultDto> GetWorkItemCommentsAsync(
         int workItemId,
         string? project = null,

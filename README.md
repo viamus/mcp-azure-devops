@@ -169,6 +169,7 @@ Both previews use Azure validation without saving. Each patch checks the project
 | `get_recent_work_items` | Gets recently changed work items |
 | `search_work_items` | Searches work items by title text |
 | `add_work_item_comment` | Adds a comment to a specific work item |
+| `add_work_item_comment_with_image` | Uploads an image, links it to the work item and embeds it in an HTML or Markdown comment |
 | `get_work_item_comments` | Reads comments (discussion history) of a work item, with pagination, sort order, and optional rendered HTML |
 | `get_work_item_attachments` | Lists file attachments associated with a work item |
 | `get_work_item_attachment_content` | Downloads an attachment as text or Base64, subject to a byte limit |
@@ -314,7 +315,7 @@ The tool uses the PR's last calculated source commit for the completion request.
 
 | Scope | Permission | Required for |
 |-------|------------|--------------|
-| Work Items | Read & Write | Get, query, create, update work items and add comments |
+| Work Items | Read & Write | Get, query, create and update work items, add comments and upload attachments |
 | Code | Read & Write | Git repositories, branches, files, and pull requests (Write required to create PRs) |
 | Build | Read | Pipelines and builds |
 | Wiki | Read (`vso.wiki`) | Wiki metadata and pages; see the [Wiki API scope reference](https://learn.microsoft.com/en-us/rest/api/azure/devops/wiki/wikis/list?view=azure-devops-rest-7.1#security) |
@@ -553,6 +554,7 @@ After configuring the MCP client, you can ask questions like:
 - "What work items were changed in the last 7 days?"
 - "Search for work items with 'login' in the title"
 - "Add a comment to work item #1234 saying the bug was fixed"
+- "Embed the supplied proof.png in a Markdown comment on work item #1234."
 - "Create a new Bug in project X titled 'Login page crashes on submit'"
 - "Create a User Story assigned to John with priority 2 under parent #100"
 - "Update work item #1234 to change state to 'Resolved' and assign to Jane"
@@ -763,6 +765,13 @@ Complete work item details including all standard fields and custom fields.
 
 #### WorkItemSummaryDto
 Lightweight representation with essential fields (Id, Title, Type, State, Priority) for list views.
+
+#### WorkItemCommentWithImageDto
+Returns the work item ID, comment format, linked attachment and created comment.
+
+Use `add_work_item_comment_with_image` with `workItemId`, `comment`, `imageFileName` and `imageBase64`. Supply raw Base64 or an image data URL for a PNG, JPEG, GIF or ICO file up to 10 MiB. The optional `altText` defaults to the filename without its extension. The default `format` is `html`. Use `markdown` for Markdown comments.
+
+The tool verifies the work item before uploading. Azure saves the upload, attachment link and comment separately. On `IMAGE_COMMENT_UNCONFIRMED`, check `get_work_item_attachments` and `get_work_item_comments` before retrying. Repeating the call can duplicate an attachment or comment.
 
 #### WorkItemCommentDto
 Represents a comment on a work item with author and timestamp.
