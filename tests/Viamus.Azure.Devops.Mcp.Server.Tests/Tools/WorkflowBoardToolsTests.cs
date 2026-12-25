@@ -141,6 +141,115 @@ public sealed class WorkflowBoardToolsTests
         Assert.Equal("/fields/Custom.Measure", patch[2]!["path"]!.GetValue<string>());
     }
 
+    private static readonly WorkflowBoardOperation PreviewChild = new("org", "One P", "Team", 42, "previewCreate",
+        Revision: 7, FieldsJson: """{"workItemType":"Child Type","fields":{"System.Title":"Child","Custom.Measure":"Duration"}}""");
+    private static readonly WorkflowBoardOperation ChildField = new("org", "One P", "Team", 42, "creationField",
+        Field: "Custom.Measure", FieldsJson: """{"workItemType":"Child Type"}""");
+
+    [Fact]
+    public async Task ChildPreviewOnlyValidatesAndLinksToTheCheckedParent()
+    {
+        _handler.Replies.Enqueue((200, Item));
+        _handler.Replies.Enqueue((200, Area));
+        _handler.Replies.Enqueue((200, Item));
+
+        var response = JsonNode.Parse(await _client.ExecuteAsync(PreviewChild, default))!;
+        Assert.Equal(200, response["status"]!.GetValue<int>());
+        Assert.Empty(response["body"]!.AsObject());
+        Assert.Equal(new[] { HttpMethod.Get, HttpMethod.Get, HttpMethod.Post }, _handler.Requests.Select(r => r.Method));
+        var post = _handler.Requests.Last();
+        const string items = "https://dev.azure.com/org/One%20P/_apis/wit/workitems/";
+        Assert.Equal(items + "$Child%20Type?api-version=7.1&validateOnly=true", post.Url);
+        Assert.Equal("application/json-patch+json", post.ContentType);
+        var patch = JsonNode.Parse(post.Body!)!.AsArray();
+        Assert.Equal(3, patch.Count);
+        Assert.All(patch, op => Assert.Equal("add", op!["op"]!.GetValue<string>()));
+        Assert.Equal("/fields/System.Title", patch[0]!["path"]!.GetValue<string>());
+        Assert.Equal("Child", patch[0]!["value"]!.GetValue<string>());
+        Assert.Equal("/fields/Custom.Measure", patch[1]!["path"]!.GetValue<string>());
+        Assert.Equal("Duration", patch[1]!["value"]!.GetValue<string>());
+        Assert.Equal("/relations/-", patch[2]!["path"]!.GetValue<string>());
+        var parent = patch[2]!["value"]!;
+        Assert.Equal("System.LinkTypes.Hierarchy-Reverse", parent["rel"]!.GetValue<string>());
+        Assert.Equal(items + "42", parent["url"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ChildPreviewReturnsValidationRulesWithoutProviderDetails()
+    {
+        _handler.Replies.Enqueue((200, Item));
+        _handler.Replies.Enqueue((200, Area));
+        _handler.Replies.Enqueue((400, """{"typeKey":"RuleValidationException","message":"private","customProperties":{"RuleValidationErrors":[{"FieldReferenceName":"Custom.Unit","FieldStatusFlags":"Required","InvalidValue":"private"}]}}"""));
+        var result = await _client.ExecuteAsync(PreviewChild, default);
+        Assert.Equal(400, JsonNode.Parse(result)!["status"]!.GetValue<int>());
+        Assert.Contains("Custom.Unit", result);
+        Assert.Contains("Required", result);
+        Assert.DoesNotContain("private", result);
+        Assert.Single(_handler.Requests, r => r.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task CreationFieldReadsOnlyTheChildTypeMetadataAfterCheckingTheParent()
+    {
+        _handler.Replies.Enqueue((200, Item));
+        _handler.Replies.Enqueue((200, Area));
+        _handler.Replies.Enqueue((200, """{"referenceName":"Custom.Measure","allowedValues":["Duration"],"helpText":"private"}"""));
+        var result = await _client.ExecuteAsync(ChildField, default);
+        var body = JsonNode.Parse(result)!["body"]!;
+        Assert.Equal("Custom.Measure", body["referenceName"]!.GetValue<string>());
+        Assert.Equal("Duration", body["allowedValues"]![0]!.GetValue<string>());
+        Assert.DoesNotContain("private", result);
+        Assert.EndsWith("/workitemtypes/Child%20Type/fields/Custom.Measure?api-version=7.1&$expand=All", _handler.Requests.Last().Url);
+        Assert.All(_handler.Requests, r => Assert.Equal(HttpMethod.Get, r.Method));
+    }
+
+    [Fact]
+    public async Task ChildRequestsRejectInvalidFieldsRoutesAndOverridesBeforeCallingAzure()
+    {
+        WorkflowBoardOperation[] rejected =
+        [
+            PreviewChild with { Revision = null },
+            PreviewChild with { FieldsJson = """{"workItemType":"Child?validateOnly=false","fields":{"System.Title":"Child"}}""" },
+            PreviewChild with { FieldsJson = """{"workItemType":"Child","fields":{"System.Title":"Child"},"validateOnly":false}""" },
+            PreviewChild with { FieldsJson = """{"workItemType":"Child","fields":{"System.Title":"Child","System.Parent":"99"}}""" },
+            PreviewChild with { FieldsJson = """{"workItemType":"Child","fields":{"System.Title":"Child","/relations/-":"other"}}""" },
+            PreviewChild with { FieldsJson = """{"workItemType":"Child","fields":{"System.Title":"Child","Custom.Token":"value"}}""" },
+            PreviewChild with { FieldsJson = """{"workItemType":"Child","fields":{"System.Title":"Child","Custom.Unit":"a","Custom.UNIT":"b"}}""" },
+            PreviewChild with { FieldsJson = """{"workItemType":"Child","fields":{"System.Title":" "}}""" },
+            PreviewChild with { FieldsJson = """{"workItemType":"Child","fields":{"System.Title":{"op":"remove"}}}""" },
+            ChildField with { Field = "../other" },
+            ChildField with { FieldsJson = """{"workItemType":"../other"}""" }
+        ];
+        foreach (var input in rejected)
+            Assert.Contains("invalid_operation", await _client.ExecuteAsync(input, default));
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Fact]
+    public async Task ChildPreviewStopsAtAChangedParentRevision()
+    {
+        _handler.Replies.Enqueue((200, Item));
+        var result = JsonNode.Parse(await _client.ExecuteAsync(PreviewChild with { Revision = 6 }, default))!;
+        Assert.Equal(409, result["status"]!.GetValue<int>());
+        Assert.Equal("revision_changed", result["body"]!["code"]!.GetValue<string>());
+        Assert.Equal(HttpMethod.Get, Assert.Single(_handler.Requests).Method);
+    }
+
+    [Theory]
+    [InlineData("previewCreate")]
+    [InlineData("creationField")]
+    public async Task ChildRequestsStopBeforePreviewOrMetadataOutsideTheParentsTeam(string operation)
+    {
+        var request = operation == "previewCreate" ? PreviewChild : ChildField;
+        _handler.Replies.Enqueue((200, Item));
+        _handler.Replies.Enqueue((200, Area.Replace("One P", "Other")));
+        var result = JsonNode.Parse(await _client.ExecuteAsync(request, default))!;
+        Assert.Equal(403, result["status"]!.GetValue<int>());
+        Assert.Equal("outside_team", result["body"]!["code"]!.GetValue<string>());
+        Assert.Equal(2, _handler.Requests.Count);
+        Assert.All(_handler.Requests, r => Assert.Equal(HttpMethod.Get, r.Method));
+    }
+
     private static WorkflowBoardOperation Assignment(string operation = "assign") =>
         new("org", "One P", "Team", 42, operation, Revision: 7,
             FieldsJson: """{"System.AssignedTo":"executor@example.org"}""");
@@ -351,6 +460,167 @@ public sealed class WorkflowBoardToolsTests
         Assert.Equal(201, JsonNode.Parse(result)!["status"]!.GetValue<int>());
         var request = Assert.Single(_handler.Requests, r => r.Method == HttpMethod.Post);
         Assert.Equal(html, JsonNode.Parse(request.Body!)!["text"]!.GetValue<string>());
+    }
+
+    private const string Child = """
+        {"id":42,"rev":7,"fields":{"System.TeamProject":"One P","System.AreaPath":"One P\\Team",
+        "System.Parent":9,"System.Title":"Example","System.WorkItemType":"Task","System.State":"Open",
+        "System.Description":"<p>Original</p>","Microsoft.VSTS.Common.AcceptanceCriteria":"<p>Criteria</p>",
+        "Custom.Secret":"private","System.AssignedTo":"private"}}
+        """;
+    private const string Parent = """
+        {"id":9,"fields":{"System.TeamProject":"One P","System.AreaPath":"One P\\Team",
+        "System.WorkItemType":"Change Request","System.State":"Draft"}}
+        """;
+
+    private readonly WorkflowBoardOperation _content = new("org", "One P", "Team", 42, "content", Board: "Team Board");
+
+    private void QueueContent(string child = Child, string parent = Parent, string board = Board)
+    {
+        _handler.Replies.Enqueue((200, child));
+        _handler.Replies.Enqueue((200, Area));
+        _handler.Replies.Enqueue((200, parent));
+        _handler.Replies.Enqueue((200, board));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ContentIsScopedToTheParentsBoardAndOnlyReturnsRequestedFields(bool withParentField)
+    {
+        var child = JsonNode.Parse(Child)!.AsObject();
+        if (!withParentField)
+        {
+            child["fields"]!.AsObject().Remove("System.Parent");
+            child["relations"] = JsonNode.Parse("""
+                [{"rel":"System.LinkTypes.Hierarchy-Reverse","url":"https://dev.azure.com/org/_apis/wit/workItems/9"}]
+                """);
+        }
+        QueueContent(child.ToJsonString());
+        var response = await _client.ExecuteAsync(_content, default);
+        var result = JsonNode.Parse(response)!;
+        Assert.Equal(200, result["status"]!.GetValue<int>());
+        Assert.Equal(42, result["body"]!["id"]!.GetValue<int>());
+        Assert.Equal(7, result["body"]!["rev"]!.GetValue<int>());
+        var fields = result["body"]!["fields"]!.AsObject();
+        Assert.Equal(8, fields.Count);
+        Assert.Equal(9, fields["System.Parent"]!.GetValue<int>());
+        Assert.Equal("Example", fields["System.Title"]!.GetValue<string>());
+        Assert.Equal("<p>Original</p>", fields["System.Description"]!.GetValue<string>());
+        Assert.Equal("<p>Criteria</p>", fields["Microsoft.VSTS.Common.AcceptanceCriteria"]!.GetValue<string>());
+        Assert.DoesNotContain("private", response);
+        Assert.DoesNotContain("relations", response);
+        Assert.All(_handler.Requests, request => Assert.Equal(HttpMethod.Get, request.Method));
+        Assert.EndsWith("/workitems/42?api-version=7.1&$expand=Relations", _handler.Requests[0].Url);
+        Assert.EndsWith("/workitems/9?api-version=7.1", _handler.Requests[2].Url);
+        Assert.EndsWith("/Team/_apis/work/boards/Team%20Board?api-version=7.1", _handler.Requests[3].Url);
+    }
+
+    [Fact]
+    public async Task ContentNormalizesMissingOptionalTextWithoutExposingOtherFields()
+    {
+        var child = JsonNode.Parse(Child)!.AsObject();
+        child["fields"]!.AsObject().Remove("System.Description");
+        child["fields"]!.AsObject().Remove("Microsoft.VSTS.Common.AcceptanceCriteria");
+        QueueContent(child.ToJsonString());
+        var result = JsonNode.Parse(await _client.ExecuteAsync(_content, default))!;
+        var fields = result["body"]!["fields"]!;
+        Assert.Equal("", fields["System.Description"]!.GetValue<string>());
+        Assert.Equal("", fields["Microsoft.VSTS.Common.AcceptanceCriteria"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("previewContent", true)]
+    [InlineData("updateContent", false)]
+    public async Task ContentPatchRequiresTheChildRevisionAndChangesDescriptionOnly(string operation, bool preview)
+    {
+        QueueContent();
+        _handler.Replies.Enqueue((200, """{"id":42,"rev":8,"fields":{"System.Description":"private"}}"""));
+        const string html = "<p>Original</p>\n<p>Additional details &amp; links</p>";
+        var fields = new JsonObject { ["System.Description"] = html };
+        var input = _content with { Operation = operation, Revision = 7, FieldsJson = fields.ToJsonString() };
+        var result = JsonNode.Parse(await _client.ExecuteAsync(input, default))!;
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{"status":200,"body":{"id":42,"rev":8}}"""), result));
+        var patch = Assert.Single(_handler.Requests, r => r.Method == HttpMethod.Patch);
+        Assert.EndsWith("/workitems/42?api-version=7.1" + (preview ? "&validateOnly=true" : ""), patch.Url);
+        Assert.Equal("application/json-patch+json", patch.ContentType);
+        var operations = JsonNode.Parse(patch.Body!)!.AsArray();
+        Assert.Equal(2, operations.Count);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{"op":"test","path":"/rev","value":7}"""), operations[0]));
+        Assert.Equal("replace", operations[1]!["op"]!.GetValue<string>());
+        Assert.Equal("/fields/System.Description", operations[1]!["path"]!.GetValue<string>());
+        Assert.Equal(html, operations[1]!["value"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task RejectsMalformedContentRequestsWithoutNetworkAccess()
+    {
+        var write = _content with { Operation = "updateContent", Revision = 7, FieldsJson = """{"System.Description":"Details"}""" };
+        WorkflowBoardOperation[] invalid =
+        [
+            _content with { Board = null }, _content with { FieldsJson = "{}" }, write with { Revision = null },
+            write with { Revision = 0 }, write with { State = "Closed" }, write with { Html = "Other" },
+            write with { FieldsJson = """{"System.Description":"One","System.Description":"Other"}""" },
+            write with { FieldsJson = """{"System.Description":"One","System.State":"Closed"}""" },
+            write with { FieldsJson = """{"System.Description":"  "}""" },
+            write with { FieldsJson = """{"System.Description":42}""" },
+            write with { Operation = "previewContent", FieldsJson = """{"Custom.Text":"Details"}""" }
+        ];
+        foreach (var input in invalid)
+            Assert.Contains("invalid_operation", await _client.ExecuteAsync(input, default));
+        Assert.Empty(_handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("stale", "revision_changed")]
+    [InlineData("child-project", "wrong_project")]
+    [InlineData("parent-project", "wrong_project")]
+    [InlineData("child-area", "outside_team")]
+    [InlineData("parent-area", "outside_team")]
+    [InlineData("parent-missing", "parent_not_confirmed")]
+    [InlineData("parent-conflict", "parent_not_confirmed")]
+    [InlineData("wrong-board", "outside_board")]
+    [InlineData("unmapped", "outside_board")]
+    public async Task RejectsUnverifiedChildOrParentBeforeWriting(string failure, string expected)
+    {
+        var child = JsonNode.Parse(Child)!.AsObject();
+        var parent = JsonNode.Parse(Parent)!.AsObject();
+        var board = Board;
+        switch (failure)
+        {
+            case "stale": child["rev"] = 8; break;
+            case "child-project": child["fields"]!["System.TeamProject"] = "Other"; break;
+            case "parent-project": parent["fields"]!["System.TeamProject"] = "Other"; break;
+            case "child-area": child["fields"]!["System.AreaPath"] = "Other"; break;
+            case "parent-area": parent["fields"]!["System.AreaPath"] = "Other"; break;
+            case "parent-missing": child["fields"]!.AsObject().Remove("System.Parent"); break;
+            case "parent-conflict":
+                child["relations"] = JsonNode.Parse("""
+                    [{"rel":"System.LinkTypes.Hierarchy-Reverse","url":"https://dev.azure.com/org/_apis/wit/workItems/4"}]
+                    """);
+                break;
+            case "wrong-board": board = Board.Replace("Team Board", "Other"); break;
+            case "unmapped": board = Board.Replace("Change Request", "Other"); break;
+        }
+        QueueContent(child.ToJsonString(), parent.ToJsonString(), board);
+        var input = _content with { Operation = "updateContent", Revision = 7, FieldsJson = """{"System.Description":"Details"}""" };
+        Assert.Contains(expected, await _client.ExecuteAsync(input, default));
+        Assert.All(_handler.Requests, request => Assert.Equal(HttpMethod.Get, request.Method));
+    }
+
+    [Theory]
+    [InlineData(100, 8)]
+    [InlineData(42, 7)]
+    [InlineData(42, 9)]
+    public async Task UncertainContentWritesAreNotRepeatedOrEchoed(int id, int rev)
+    {
+        QueueContent();
+        _handler.Replies.Enqueue((200, new JsonObject { ["id"] = id, ["rev"] = rev, ["message"] = "private" }.ToJsonString()));
+        var input = _content with { Operation = "updateContent", Revision = 7, FieldsJson = """{"System.Description":"Details"}""" };
+        var response = await _client.ExecuteAsync(input, default);
+        Assert.Contains("unconfirmed_response", response);
+        Assert.DoesNotContain("private", response);
+        Assert.Single(_handler.Requests, r => r.Method == HttpMethod.Patch);
     }
 
     private sealed class Handler : HttpMessageHandler

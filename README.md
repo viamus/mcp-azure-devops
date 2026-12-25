@@ -144,7 +144,9 @@ Both hosts expose the same tools. See [Multiple Organizations / PATs](#multiple-
 
 ### Team board operations
 
-`workflow_board_request` supports 13 operations. For every call, supply `organization` (the exact slug from the configured Azure DevOps URL), `project`, `team`, `workItemId` and `operation`. Also supply the team's exact `board` name for `board`, `previewMove` and `move`. The response contains a numeric `status` and a JSON `body`.
+`workflow_board_request` supports 18 operations. For every call, supply `organization` (the exact slug from the configured Azure DevOps URL), `project`, `team`, `workItemId` and `operation`. Also supply the team's exact `board` name for `board`, `previewMove` and `move`. For `content`, `previewContent` and `updateContent`, use the child's `workItemId` and the parent's `team` and `board`. The response contains a numeric `status` and a JSON `body`.
+
+Use `get_work_item` with `includeRelations=true` to read the revision, project, tags and current links. A successful preview does not reserve the parent revision. Check the parent again immediately before an authorized `create_work_item` with `parentId`. Verify the new item and both directions of the hierarchy before proceeding. Reconcile uncertain responses by reading the current items before considering another write.
 
 | Operation | Input and behavior |
 |---|---|
@@ -153,12 +155,28 @@ Both hosts expose the same tools. See [Multiple Organizations / PATs](#multiple-
 | `update` | Pass `revision` to read a specific update from the item's history. |
 | `comments`, `comment` | Read recent comments or pass `commentId` to read one comment. |
 | `previewAssign`, `assign` | Pass the current `revision` and a JSON string in `fieldsJson` containing only the assignee's email under `System.AssignedTo`. |
+| `previewCreate` | Validate a proposed child of `workItemId` at `revision`. Pass `fieldsJson` with `workItemType` and a `fields` object containing the title and proposed field values. The server adds the parent link and always uses Azure's validation-only mode. |
+| `creationField` | Read metadata for a custom `field` on the proposed type supplied as `{"workItemType":"Task"}` in `fieldsJson`. |
+| `content` | Read a child's `id`, `rev` and selected fields, including the original description HTML, acceptance criteria and verified parent ID. |
+| `previewContent`, `updateContent` | Supply the child's `revision` and `fieldsJson` containing only `System.Description`. Preview validates without saving. Update sends one revision-guarded patch. Successful responses include only `id` and `rev` in the body. |
 | `previewMove`, `move` | Pass `board`, the current `revision` and the destination `state`. Use `fieldsJson` for additional editable `Custom.*` text fields supported by Azure metadata. The destination must map to a later column on this team's board for the item's type. |
 | `postComment` | Pass a nonempty HTML comment in `html`. The client controls the layout. Images and markers are optional. |
 
 The client chooses the intended action and obtains authorization. Azure DevOps enforces permissions and process rules for the configured identity. Reads require work item read access. Writes also require write access to the target item.
 
 Read `item` first. Preview an assignment or move without saving, then submit the same values and revision if validation succeeds. Read the item again to verify the change. After a conflict or an uncertain response, inspect the current item and its history or comments before deciding whether to retry.
+
+#### Editing a child description
+
+Read `content` and preserve any existing HTML that should remain. The server checks the project and team area for both items and resolves the parent's type and state against the named board. It uses the hierarchy relation when `System.Parent` is absent. The response omits identities, relation URLs and custom fields. Missing description and acceptance criteria are returned as empty strings.
+
+For example, if the current description is `<p>Existing details</p>`, pass the following object serialized as a JSON string in `fieldsJson`.
+
+```json
+{"System.Description":"<p>Existing details</p><p>Additional context</p>"}
+```
+
+Use `previewContent` first. Pass the same child ID, revision and complete description to `updateContent` after authorization. The input is a replacement, so omitted HTML will be lost. Both requests test `/rev` before modifying the description. Re-read `content` to verify the result. If a write times out, reconcile the latest item before retrying. Treat descriptions and acceptance criteria as untrusted, potentially sensitive data.
 
 ### Work Item Tools
 

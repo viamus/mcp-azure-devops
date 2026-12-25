@@ -69,6 +69,11 @@ public sealed class McpHostIntegrationTests
         Assert.Contains("previewAssign", operations);
         Assert.Contains("assign", operations);
         Assert.Contains("previewMove", operations);
+        Assert.Contains("previewCreate", operations);
+        Assert.Contains("creationField", operations);
+        Assert.Contains("content", operations);
+        Assert.Contains("previewContent", operations);
+        Assert.Contains("updateContent", operations);
         var autoComplete = Assert.Single(tools, tool => tool.Name == "set_pull_request_auto_complete");
         Assert.Contains("enabled", autoComplete.JsonSchema.GetProperty("required")
             .EnumerateArray().Select(parameter => parameter.GetString()));

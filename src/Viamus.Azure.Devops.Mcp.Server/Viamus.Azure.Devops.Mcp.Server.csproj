@@ -8,7 +8,7 @@
     <DockerfileContext>..\..</DockerfileContext>
 
     <!-- Package metadata -->
-    <Version>1.4.1</Version>
+    <Version>1.4.2</Version>
     <Authors>Viamus</Authors>
     <Company>Viamus</Company>
     <Product>Azure DevOps MCP Server</Product>

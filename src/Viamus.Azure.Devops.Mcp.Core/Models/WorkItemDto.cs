@@ -6,6 +6,9 @@ namespace Viamus.Azure.Devops.Mcp.Server.Models;
 public sealed record WorkItemDto
 {
     public int Id { get; init; }
+    public int? Revision { get; init; }
+    public string? TeamProject { get; init; }
+    public string? Tags { get; init; }
     public string? Title { get; init; }
     public string? WorkItemType { get; init; }
     public string? State { get; init; }
