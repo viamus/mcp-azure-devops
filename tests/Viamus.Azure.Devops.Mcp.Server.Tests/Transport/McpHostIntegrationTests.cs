@@ -63,6 +63,12 @@ public sealed class McpHostIntegrationTests
             .OrderBy(name => name)
             .ToArray();
         Assert.Equal(expectedTools, tools.Select(tool => tool.Name).OrderBy(name => name).ToArray());
+        var workflow = Assert.Single(tools, tool => tool.Name == "workflow_board_request");
+        var operations = workflow.JsonSchema.GetProperty("properties").GetProperty("operation")
+            .GetProperty("enum").EnumerateArray().Select(value => value.GetString()).ToArray();
+        Assert.Contains("previewAssign", operations);
+        Assert.Contains("assign", operations);
+        Assert.Contains("previewMove", operations);
         var autoComplete = Assert.Single(tools, tool => tool.Name == "set_pull_request_auto_complete");
         Assert.Contains("enabled", autoComplete.JsonSchema.GetProperty("required")
             .EnumerateArray().Select(parameter => parameter.GetString()));
