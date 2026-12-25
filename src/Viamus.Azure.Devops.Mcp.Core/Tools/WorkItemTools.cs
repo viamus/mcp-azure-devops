@@ -11,6 +11,10 @@ namespace Viamus.Azure.Devops.Mcp.Server.Tools;
 [McpServerToolType]
 public sealed class WorkItemTools
 {
+    private const int MaxImageBytes = 10 * 1024 * 1024;
+    private const int MaxEncodedImageCharacters = 14 * 1024 * 1024;
+    private static readonly HashSet<string> SupportedImageExtensions =
+        new(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".gif", ".ico" };
     private readonly IAzureDevOpsService _azureDevOpsService;
     private readonly IAzureDevOpsOrganizationContextAccessor _organizationContextAccessor;
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -499,6 +503,126 @@ public sealed class WorkItemTools
         }, JsonOptions);
     }
 
+    [McpServerTool(Name = "add_work_item_comment_with_image", ReadOnly = false, Destructive = false)]
+    [Description("Uploads a Base64-encoded image, links it to an Azure DevOps work item, and adds a comment with the image embedded. Supports PNG, JPEG, GIF, and ICO images up to 10 MB. The image may be raw Base64 or a data:image/...;base64 URL.")]
+    public async Task<string> AddWorkItemCommentWithImage(
+        [Description("The ID of the work item to comment on")] int workItemId,
+        [Description("The comment text in the selected HTML or Markdown format")] string comment,
+        [Description("The image filename, including a supported extension such as screenshot.png")] string imageFileName,
+        [Description("The image bytes encoded as raw Base64 or a data:image/...;base64 URL")] string imageBase64,
+        [Description("Optional accessible alternative text for the image; defaults to the filename without its extension")] string? altText = null,
+        [Description("Comment format: 'html' (default) or 'markdown'")] string format = "html",
+        [Description("The project name (optional if default project is configured)")] string? project = null,
+        [Description("The Azure DevOps organization alias or URL (optional if default organization is configured)")] string? organization = null,
+        CancellationToken cancellationToken = default)
+    {
+        using var organizationScope = _organizationContextAccessor.Use(organization);
+
+        if (workItemId <= 0)
+        {
+            return JsonSerializer.Serialize(new { error = "workItemId must be a positive integer" }, JsonOptions);
+        }
+
+        if (string.IsNullOrWhiteSpace(comment))
+        {
+            return JsonSerializer.Serialize(new { error = "Comment text cannot be empty" }, JsonOptions);
+        }
+
+        var normalizedFormat = format?.Trim().ToLowerInvariant();
+        if (normalizedFormat is not ("html" or "markdown"))
+        {
+            return JsonSerializer.Serialize(new { error = "format must be 'html' or 'markdown'" }, JsonOptions);
+        }
+
+        var safeFileName = NormalizeImageFileName(imageFileName);
+        if (safeFileName is null)
+        {
+            return JsonSerializer.Serialize(new { error = "imageFileName must contain a valid filename" }, JsonOptions);
+        }
+
+        var extension = Path.GetExtension(safeFileName);
+        if (!SupportedImageExtensions.Contains(extension))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                error = "imageFileName must use one of these extensions: .png, .jpg, .jpeg, .gif, .ico"
+            }, JsonOptions);
+        }
+
+        if (string.IsNullOrWhiteSpace(imageBase64))
+        {
+            return JsonSerializer.Serialize(new { error = "imageBase64 cannot be empty" }, JsonOptions);
+        }
+
+        if (imageBase64.Length > MaxEncodedImageCharacters)
+        {
+            return JsonSerializer.Serialize(new { error = "Image exceeds the 10 MB limit" }, JsonOptions);
+        }
+
+        var base64Payload = imageBase64.Trim();
+        if (base64Payload.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            var separatorIndex = base64Payload.IndexOf(',');
+            var metadata = separatorIndex > 0 ? base64Payload[..separatorIndex] : string.Empty;
+            if (separatorIndex < 0
+                || !metadata.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)
+                || !metadata.EndsWith(";base64", StringComparison.OrdinalIgnoreCase))
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    error = "imageBase64 data URLs must use the data:image/...;base64,<payload> format"
+                }, JsonOptions);
+            }
+
+            base64Payload = base64Payload[(separatorIndex + 1)..];
+        }
+
+        byte[] imageContent;
+        try
+        {
+            imageContent = Convert.FromBase64String(base64Payload);
+        }
+        catch (FormatException)
+        {
+            return JsonSerializer.Serialize(new { error = "imageBase64 is not valid Base64" }, JsonOptions);
+        }
+
+        if (imageContent.Length == 0)
+        {
+            return JsonSerializer.Serialize(new { error = "imageBase64 decoded to an empty image" }, JsonOptions);
+        }
+
+        if (imageContent.Length > MaxImageBytes)
+        {
+            return JsonSerializer.Serialize(new { error = "Image exceeds the 10 MB limit" }, JsonOptions);
+        }
+
+        if (!MatchesImageSignature(imageContent, extension))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                error = $"Image content does not match the '{extension}' filename extension"
+            }, JsonOptions);
+        }
+
+        var result = await _azureDevOpsService.AddWorkItemCommentWithImageAsync(
+            workItemId,
+            comment,
+            safeFileName,
+            imageContent,
+            altText,
+            normalizedFormat,
+            project,
+            cancellationToken);
+
+        return JsonSerializer.Serialize(new
+        {
+            success = true,
+            message = $"Comment with image added to work item {workItemId}",
+            result
+        }, JsonOptions);
+    }
+
     [McpServerTool(Name = "get_work_item_comments")]
     [Description("Gets the comments (discussion history) of a specific Azure DevOps work item. Returns each comment's author, text, creation/modification timestamps, and supports pagination via continuationToken.")]
     public async Task<string> GetWorkItemComments(
@@ -709,6 +833,55 @@ public sealed class WorkItemTools
             "System.LinkTypes.Related" => "Related",
             _ => relationType
         };
+
+    private static string? NormalizeImageFileName(string imageFileName)
+    {
+        if (string.IsNullOrWhiteSpace(imageFileName))
+        {
+            return null;
+        }
+
+        var normalizedPath = imageFileName.Trim().Replace('\\', '/');
+        var lastSeparator = normalizedPath.LastIndexOf('/');
+        var fileName = lastSeparator >= 0 ? normalizedPath[(lastSeparator + 1)..] : normalizedPath;
+
+        if (fileName.Length is 0 or > 255
+            || fileName is "." or ".."
+            || fileName.Any(char.IsControl))
+        {
+            return null;
+        }
+
+        return fileName;
+    }
+
+    private static bool MatchesImageSignature(byte[] content, string extension)
+    {
+        var bytes = content.AsSpan();
+        return extension.ToLowerInvariant() switch
+        {
+            ".png" => bytes.Length >= 8
+                && bytes[0] == 0x89
+                && bytes[1] == 0x50
+                && bytes[2] == 0x4E
+                && bytes[3] == 0x47
+                && bytes[4] == 0x0D
+                && bytes[5] == 0x0A
+                && bytes[6] == 0x1A
+                && bytes[7] == 0x0A,
+            ".jpg" or ".jpeg" => bytes.Length >= 3
+                && bytes[0] == 0xFF
+                && bytes[1] == 0xD8
+                && bytes[2] == 0xFF,
+            ".gif" => bytes.StartsWith("GIF87a"u8) || bytes.StartsWith("GIF89a"u8),
+            ".ico" => bytes.Length >= 4
+                && bytes[0] == 0x00
+                && bytes[1] == 0x00
+                && bytes[2] == 0x01
+                && bytes[3] == 0x00,
+            _ => false
+        };
+    }
 
     private static List<int> ParseWorkItemIds(string workItemIds)
     {

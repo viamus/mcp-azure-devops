@@ -98,6 +98,19 @@ public sealed class McpHostIntegrationTests
             Assert.True(tool.JsonSchema.GetProperty("properties").TryGetProperty("organization", out _));
         }
 
+        var imageTool = Assert.Single(tools, tool => tool.Name == "add_work_item_comment_with_image");
+        Assert.False(imageTool.ProtocolTool.Annotations?.ReadOnlyHint);
+        var invalidImage = await client.CallToolAsync(imageTool.Name,
+            new Dictionary<string, object?>
+            {
+                ["workItemId"] = 123,
+                ["comment"] = "Test",
+                ["imageFileName"] = "demo.png",
+                ["imageBase64"] = "invalid-private-payload"
+            }, cancellationToken: timeout.Token);
+        AssertError(invalidImage, "INVALID_ARGUMENT");
+        Assert.DoesNotContain("invalid-private-payload", Assert.Single(invalidImage.Content).Text!);
+
         var invalid = await client.CallToolAsync("get_repository",
             new Dictionary<string, object?> { ["repositoryNameOrId"] = "" },
             cancellationToken: timeout.Token);

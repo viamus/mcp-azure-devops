@@ -746,6 +746,125 @@ public class WorkItemToolsTests
 
     #endregion
 
+    #region AddWorkItemCommentWithImage Tests
+
+    [Fact]
+    public async Task AddWorkItemCommentWithImage_WithValidPngDataUrl_ShouldReturnSuccess()
+    {
+        byte[] pngContent = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
+        var imageBase64 = $"data:image/png;base64,{Convert.ToBase64String(pngContent)}";
+        var serviceResult = new WorkItemCommentWithImageDto
+        {
+            WorkItemId = 123,
+            Format = "Html",
+            Attachment = new WorkItemAttachmentDto
+            {
+                Id = Guid.NewGuid(),
+                Name = "proof.png",
+                Size = pngContent.Length,
+                Url = "https://dev.azure.com/example/_apis/wit/attachments/image-id"
+            },
+            Comment = new WorkItemCommentDto
+            {
+                Id = 42,
+                WorkItemId = 123,
+                Text = "<p>Validation evidence</p><p><img src=\"...\" alt=\"Flow proof\" /></p>",
+                Format = "Html"
+            }
+        };
+
+        _mockService
+            .Setup(s => s.AddWorkItemCommentWithImageAsync(
+                123,
+                "<p>Validation evidence</p>",
+                "proof.png",
+                It.Is<byte[]>(bytes => bytes.SequenceEqual(pngContent)),
+                "Flow proof",
+                "html",
+                "MyProject",
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(serviceResult);
+
+        var result = await _tools.AddWorkItemCommentWithImage(
+            workItemId: 123,
+            comment: "<p>Validation evidence</p>",
+            imageFileName: @"screenshots\proof.png",
+            imageBase64: imageBase64,
+            altText: "Flow proof",
+            format: "HTML",
+            project: "MyProject");
+
+        Assert.Contains("\"success\": true", result);
+        Assert.Contains("Comment with image added to work item 123", result);
+        Assert.Contains("proof.png", result);
+        _mockService.VerifyAll();
+    }
+
+    [Fact]
+    public async Task AddWorkItemCommentWithImage_WithInvalidWorkItemId_ShouldReturnError()
+    {
+        var result = await _tools.AddWorkItemCommentWithImage(0, "Comment", "proof.png", "base64");
+
+        Assert.Contains("workItemId must be a positive integer", result);
+        _mockService.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task AddWorkItemCommentWithImage_WithEmptyComment_ShouldReturnError()
+    {
+        var result = await _tools.AddWorkItemCommentWithImage(123, " ", "proof.png", "base64");
+
+        Assert.Contains("Comment text cannot be empty", result);
+        _mockService.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task AddWorkItemCommentWithImage_WithUnsupportedFormat_ShouldReturnError()
+    {
+        var result = await _tools.AddWorkItemCommentWithImage(
+            123,
+            "Comment",
+            "proof.png",
+            "base64",
+            format: "rich-text");
+
+        var error = JsonDocument.Parse(result).RootElement.GetProperty("error").GetString();
+        Assert.Equal("format must be 'html' or 'markdown'", error);
+        _mockService.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task AddWorkItemCommentWithImage_WithUnsupportedExtension_ShouldReturnError()
+    {
+        var result = await _tools.AddWorkItemCommentWithImage(123, "Comment", "proof.svg", "base64");
+
+        Assert.Contains("imageFileName must use one of these extensions", result);
+        _mockService.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task AddWorkItemCommentWithImage_WithInvalidBase64_ShouldReturnError()
+    {
+        var result = await _tools.AddWorkItemCommentWithImage(123, "Comment", "proof.png", "not-base64");
+
+        Assert.Contains("imageBase64 is not valid Base64", result);
+        _mockService.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task AddWorkItemCommentWithImage_WithMismatchedImageSignature_ShouldReturnError()
+    {
+        var textAsBase64 = Convert.ToBase64String("not an image"u8.ToArray());
+
+        var result = await _tools.AddWorkItemCommentWithImage(123, "Comment", "proof.png", textAsBase64);
+
+        var error = JsonDocument.Parse(result).RootElement.GetProperty("error").GetString();
+        Assert.Equal("Image content does not match the '.png' filename extension", error);
+        _mockService.VerifyNoOtherCalls();
+    }
+
+    #endregion
+
     #region GetWorkItemComments Tests
 
     [Fact]

@@ -135,6 +135,28 @@ public partial interface IAzureDevOpsService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Uploads an image, links it to a work item, and embeds it in a new comment.
+    /// </summary>
+    /// <param name="workItemId">The work item ID.</param>
+    /// <param name="comment">The comment text in the requested format.</param>
+    /// <param name="imageFileName">The image filename.</param>
+    /// <param name="imageContent">The decoded image bytes.</param>
+    /// <param name="altText">Optional alternative text for the image.</param>
+    /// <param name="format">Comment format: "html" or "markdown".</param>
+    /// <param name="project">The project name (optional if default project is configured).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created attachment and comment details.</returns>
+    Task<WorkItemCommentWithImageDto> AddWorkItemCommentWithImageAsync(
+        int workItemId,
+        string comment,
+        string imageFileName,
+        byte[] imageContent,
+        string? altText = null,
+        string format = "html",
+        string? project = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Gets the comments for a work item, pageable.
     /// </summary>
     /// <param name="workItemId">The work item ID.</param>

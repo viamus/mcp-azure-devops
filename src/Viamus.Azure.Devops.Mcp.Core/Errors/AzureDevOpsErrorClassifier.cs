@@ -14,6 +14,12 @@ public static class AzureDevOpsErrorClassifier
     {
         ArgumentNullException.ThrowIfNull(exception);
         var exceptions = EnumerateExceptions(exception).ToArray();
+        if (exceptions.OfType<ImageCommentWriteException>().FirstOrDefault() is { } imageWrite)
+        {
+            var cause = Classify(imageWrite.InnerException!);
+            return new($"{imageWrite.Message} Check the item's attachments and comments before retrying. Cause: {cause.ErrorCode}.",
+                "IMAGE_COMMENT_UNCONFIRMED", false, cause.HttpStatusCode);
+        }
         var statuses = exceptions.Select(GetStatusCode).Where(value => value.HasValue).ToArray();
         var status = statuses.FirstOrDefault(value => value is 401 or 403) ?? statuses.FirstOrDefault();
         if (status != 403 && exceptions.Any(ex => ex is VssUnauthorizedException or VssAuthenticationException)) return AuthenticationFailure();
