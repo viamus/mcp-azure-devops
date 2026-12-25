@@ -19,7 +19,7 @@ public sealed record WorkflowBoardOperation(
 /// Each route is constructed here from validated segments. The caller cannot supply a URL,
 /// HTTP headers, JSON Patch operations, rule overrides or credentials.
 /// </summary>
-public sealed class WorkflowBoardClient(HttpClient http, IOptions<AzureDevOpsOptions> options)
+public sealed partial class WorkflowBoardClient(HttpClient http, IOptions<AzureDevOpsOptions> options)
 {
     private const string CommentsVersion = "?api-version=7.1-preview.4";
     private const string Version = "?api-version=7.1";
@@ -49,21 +49,54 @@ public sealed class WorkflowBoardClient(HttpClient http, IOptions<AzureDevOpsOpt
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
         cancellationToken = deadline.Token;
 
+        var contentRequest = input.Operation is "content" or "previewContent" or "updateContent";
         var typeField = input.Operation == "typeField";
+        var childRequest = input.Operation is "previewCreate" or "creationField";
+        string? childType = null;
+        string? description = null;
         Dictionary<string, string>? additional;
         HttpRequestMessage? pending;
         try
         {
             additional = input.Operation is "previewMove" or "move" ? MovementFields(input) : null;
-            pending = BuildRequest(input, wit, item, team, additional);
+            if (contentRequest)
+            {
+                if (!ValidContentRequest(input, out description))
+                    return Error(400, "invalid_operation");
+                pending = null;
+            }
+            else if (childRequest)
+            {
+                if (input.FieldsJson is not { Length: > 0 and <= 262144 }
+                    || JsonNode.Parse(input.FieldsJson) is not JsonObject parameters
+                    || parameters["workItemType"] is not JsonValue typeValue
+                    || !typeValue.TryGetValue<string>(out childType) || !Segment(childType))
+                    return Error(400, "invalid_operation");
+
+                if (input.Operation == "previewCreate")
+                {
+                    if (parameters.Count != 2 || parameters["fields"] is not JsonObject requested
+                        || input.Revision is not > 0 || !ValidChildFields(requested))
+                        return Error(400, "invalid_operation");
+                    pending = PreviewChild(wit, item, childType, requested);
+                }
+                else
+                {
+                    if (parameters.Count != 1 || !Field(input.Field))
+                        return Error(400, "invalid_operation");
+                    pending = null;
+                }
+            }
+            else
+                pending = BuildRequest(input, wit, item, team, additional);
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
         {
             return Error(400, "invalid_operation");
         }
 
         using var request = pending;
-        if (request is null && !(typeField && Field(input.Field)))
+        if (request is null && !contentRequest && !childRequest && !(typeField && Field(input.Field)))
             return Error(400, "invalid_operation");
 
         try
@@ -78,7 +111,7 @@ public sealed class WorkflowBoardClient(HttpClient http, IOptions<AzureDevOpsOpt
             if (snapshot["id"]?.GetValue<int>() != input.WorkItemId || snapshot["fields"] is not JsonObject fields
                 || !string.Equals(fields["System.TeamProject"]?.GetValue<string>(), input.Project, StringComparison.OrdinalIgnoreCase))
                 return Error(403, "wrong_project");
-            if (request?.Method == HttpMethod.Patch && snapshot["rev"]?.GetValue<int>() != input.Revision)
+            if ((request?.Method == HttpMethod.Patch || input.Operation == "previewCreate" || contentRequest && input.Revision.HasValue) && snapshot["rev"]?.GetValue<int>() != input.Revision)
                 return Error(409, "revision_changed");
 
             var (areaStatus, settings) = await ReadAsync(team + "/teamsettings/teamfieldvalues" + Version, auth, cancellationToken);
@@ -86,6 +119,16 @@ public sealed class WorkflowBoardClient(HttpClient http, IOptions<AzureDevOpsOpt
                 return Error(areaStatus, "team_unavailable");
             if (!TeamIncludes(settings, fields["System.AreaPath"]?.GetValue<string>()))
                 return Error(403, "outside_team");
+
+            if (contentRequest)
+                return await ContentAsync(input, wit, team, snapshot, settings, description, auth, cancellationToken);
+
+            if (input.Operation == "creationField")
+            {
+                var path = $"{wit}/workitemtypes/{Uri.EscapeDataString(childType!)}/fields";
+                using var metadata = new HttpRequestMessage(HttpMethod.Get, TypeFieldUrl(path, input.Field!));
+                return await RespondAsync(input.Operation, metadata, auth, cancellationToken);
+            }
 
             if (typeField || additional is not null)
             {
@@ -227,6 +270,49 @@ public sealed class WorkflowBoardClient(HttpClient http, IOptions<AzureDevOpsOpt
             patch.Add(new { op = "add", path = "/fields/" + name, value });
 
         return new HttpRequestMessage(HttpMethod.Patch, item + Version + (input.Operation == "previewMove" ? "&validateOnly=true" : ""))
+        {
+            Content = new StringContent(JsonSerializer.Serialize(patch), Encoding.UTF8, "application/json-patch+json")
+        };
+    }
+
+    private static bool ValidChildFields(JsonObject fields)
+    {
+        if (fields.Count is 0 or > 32 || !fields.ContainsKey("System.Title"))
+            return false;
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, node) in fields)
+        {
+            if (!names.Add(name) || node is not JsonValue value || !value.TryGetValue<string>(out var text)
+                || string.IsNullOrWhiteSpace(text) || text.Length > 131072)
+                return false;
+            if (name is "System.Title" or "System.Description" or "System.Tags" or
+                "System.AreaPath" or "System.IterationPath" or "Microsoft.VSTS.Common.AcceptanceCriteria")
+                continue;
+            if (!Field(name) || Regex.IsMatch(name, "credential|password|secret|token|signature",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                return false;
+        }
+        return true;
+    }
+
+    // This operation cannot persist a child. Only create_work_item can perform the later write.
+    private static HttpRequestMessage PreviewChild(string wit, string item, string type, JsonObject fields)
+    {
+        var patch = fields.Select(pair => (object)new
+        {
+            op = "add",
+            path = "/fields/" + pair.Key,
+            value = pair.Value
+        }).ToList();
+        patch.Add(new
+        {
+            op = "add",
+            path = "/relations/-",
+            value = new { rel = "System.LinkTypes.Hierarchy-Reverse", url = item }
+        });
+        var path = $"{wit}/workitems/${Uri.EscapeDataString(type)}{Version}&validateOnly=true";
+        return new HttpRequestMessage(HttpMethod.Post, path)
         {
             Content = new StringContent(JsonSerializer.Serialize(patch), Encoding.UTF8, "application/json-patch+json")
         };

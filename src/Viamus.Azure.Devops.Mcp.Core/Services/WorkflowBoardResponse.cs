@@ -14,7 +14,15 @@ internal static class WorkflowBoardResponse
 
     public static JsonObject Select(string operation, JsonObject data)
     {
-        if (operation is "assign" or "previewAssign")
+        if (operation == "previewCreate") return new JsonObject();
+        if (operation == "content")
+        {
+            var content = Pick(data, "id", "rev");
+            content["fields"] = Pick(data["fields"]!.AsObject(), [.. ItemFields,
+                "System.Title", "System.Parent", "System.Description"]);
+            return content;
+        }
+        if (operation is "assign" or "previewAssign" or "previewContent" or "updateContent")
             return Pick(data, "id", "rev");
 
         if (operation is "item" or "move" or "previewMove")
@@ -63,7 +71,7 @@ internal static class WorkflowBoardResponse
             "comment" or "postComment" => Pick(data, "id", "workItemId", "isDeleted", "text"),
             "board" => Board(data),
             "areas" => Pick(data, "field", "values"),
-            "field" or "typeField" => Pick(data, "referenceName", "readOnly", "isIdentity", "allowedValues", "type"),
+            "field" or "typeField" or "creationField" => Pick(data, "referenceName", "readOnly", "isIdentity", "allowedValues", "type"),
             _ => new JsonObject()
         };
     }

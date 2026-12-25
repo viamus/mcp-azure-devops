@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
-    <Version>1.4.1</Version>
+    <Version>1.4.2</Version>
     <Authors>Viamus</Authors>
     <Product>Azure DevOps MCP STDIO</Product>
     <Description>MCP STDIO host for Azure DevOps integration</Description>

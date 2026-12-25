@@ -520,6 +520,10 @@ public sealed partial class AzureDevOpsService : IAzureDevOpsService, IDisposabl
         var dto = new WorkItemDto
         {
             Id = workItem.Id ?? 0,
+            Revision = workItem.Rev,
+            Relations = includeRelations ? [] : null,
+            TeamProject = GetFieldValue<string>(fields, "System.TeamProject"),
+            Tags = GetFieldValue<string>(fields, "System.Tags"),
             Title = GetFieldValue<string>(fields, "System.Title"),
             WorkItemType = GetFieldValue<string>(fields, "System.WorkItemType"),
             State = GetFieldValue<string>(fields, "System.State"),

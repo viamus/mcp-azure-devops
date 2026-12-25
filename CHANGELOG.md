@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-25
+
+### Added
+
+- Team-scoped child content reads and revision-checked description previews and updates through `workflow_board_request`.
+- Validation-only child creation and type-specific field metadata through `previewCreate` and `creationField`.
+- Revision, team project, tags and explicit empty relation lists for work item reads when relations are requested.
+
 ## [1.4.1] - 2026-12-25
 
 ### Changed
@@ -61,7 +69,8 @@ All notable changes to this project are documented in this file.
 - To use more than one organization, configure `AzureDevOps:DefaultOrganization` and `AzureDevOps:Organizations`, or the equivalent environment variables documented in `.env.example`.
 - Clients that used the removed analytics tools must migrate those workflows before upgrading.
 
-[Unreleased]: https://github.com/viamus/mcp-azure-devops/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/viamus/mcp-azure-devops/compare/v1.4.2...HEAD
+[1.4.2]: https://github.com/viamus/mcp-azure-devops/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/viamus/mcp-azure-devops/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/viamus/mcp-azure-devops/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/viamus/mcp-azure-devops/compare/v1.2.0...v1.3.0
