@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-25
+
+### Changed
+
+- `workflow_board_request` now uses the team's board mappings and the item's field metadata. Supply `board` explicitly for `board`, `previewMove` and `move`.
+- `postComment` accepts nonempty HTML with client-defined formatting. Images and markers are optional.
+
 ## [1.4.0] - 2026-12-25
 
 ### Added
@@ -12,7 +19,7 @@ All notable changes to this project are documented in this file.
 - Work item relationships and hierarchy trees for tracing parents, children, dependencies and tests (#19).
 - Explicit pull request auto-completion controls through `set_pull_request_auto_complete` (#21).
 - Git references, commit history, file contents at a revision, changed-file comparisons, branch policy configuration and pull request policy evaluations (#22).
-- `workflow_board_request` for board reads, revision-checked executor assignments and Experiment transitions, validation previews and formatted Workflow Host comments (#24).
+- `workflow_board_request` for board reads, revision-checked assignments and work item transitions, validation previews and formatted comments (#24).
 - `add_work_item_comment_with_image` uploads an image, attaches it to a work item and embeds it in an HTML or Markdown comment (#25).
 - `complete_pull_request_with_policy_override` requests completion of an active pull request with an explicit override reason and Azure DevOps permission enforcement (#23).
 - A .NET 10 STDIO host in `src/Viamus.Azure.Devops.Mcp.Stdio`, sharing Azure DevOps tools and configuration with the HTTP host through `Viamus.Azure.Devops.Mcp.Core` (#20).
@@ -54,6 +61,7 @@ All notable changes to this project are documented in this file.
 - To use more than one organization, configure `AzureDevOps:DefaultOrganization` and `AzureDevOps:Organizations`, or the equivalent environment variables documented in `.env.example`.
 - Clients that used the removed analytics tools must migrate those workflows before upgrading.
 
-[Unreleased]: https://github.com/viamus/mcp-azure-devops/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/viamus/mcp-azure-devops/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/viamus/mcp-azure-devops/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/viamus/mcp-azure-devops/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/viamus/mcp-azure-devops/compare/v1.2.0...v1.3.0

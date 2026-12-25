@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
@@ -11,7 +12,7 @@ namespace Viamus.Azure.Devops.Mcp.Server.Services;
 
 public sealed record WorkflowBoardOperation(
     string Organization, string Project, string Team, int WorkItemId, string Operation,
-    string Board = "Delivery Flow", string? Field = null, int? Revision = null, int? CommentId = null,
+    string? Board = null, string? Field = null, int? Revision = null, int? CommentId = null,
     string? State = null, string? FieldsJson = null, string? Html = null);
 
 /// <summary>
@@ -22,23 +23,11 @@ public sealed class WorkflowBoardClient(HttpClient http, IOptions<AzureDevOpsOpt
 {
     private const string CommentsVersion = "?api-version=7.1-preview.4";
     private const string Version = "?api-version=7.1";
-    private const string Evidence = "Custom.ExperimentEvidenceStandard";
-    private const string Observed = "Custom.ObservedResultStandard";
-    private const string Success = "Custom.SuccessStandard";
-    private const string Proceed = "Custom.ProceedExperimentStandard";
-    private static readonly string[] States = ["New", "Requirements Analysis", "Technical Analysis", "Execution", "Validation", "Closed"];
-    private static readonly HashSet<string> MeasurementFields =
-    [
-        "Custom.MetricDescriptionStandard", "Custom.TargetStandard", "Custom.MetricUnitofMeasurementStandard",
-        "Custom.MetricOfficialSourceStandard", "Custom.AIAcceleratedStandard", "Custom.AIToolStandard",
-        "Custom.TypeofAIAssistanceDeliveryStandard", "Custom.AIStageDeliveryStandard", "Custom.AIOtherToolStandard",
-        "Custom.ADRRequireStandard", "Custom.Link"
-    ];
 
     public async Task<string> ExecuteAsync(WorkflowBoardOperation input, CancellationToken cancellationToken)
     {
         if (!Regex.IsMatch(input.Organization ?? "", @"\A[A-Za-z0-9-]{1,50}\z")
-            || !Segment(input.Project) || !Segment(input.Team) || !Segment(input.Board) || input.WorkItemId <= 0)
+            || !Segment(input.Project) || !Segment(input.Team) || (input.Board is not null && !Segment(input.Board)) || input.WorkItemId <= 0)
             return Error(400, "invalid_target");
 
         var root = $"https://dev.azure.com/{input.Organization}";
@@ -55,69 +44,100 @@ public sealed class WorkflowBoardClient(HttpClient http, IOptions<AzureDevOpsOpt
         var auth = new AuthenticationHeaderValue("Basic",
             Convert.ToBase64String(Encoding.UTF8.GetBytes($":{matches[0].PersonalAccessToken}")));
 
-        // The desktop waits 15 seconds for a tool call. Bound the complete read-check-patch
-        // sequence so it can still receive an unconfirmed result and reconcile by reading.
+        // Include the authorization reads in the call deadline. Do not retry uncertain writes.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (IsAssignment(input))
-            deadline.CancelAfter(TimeSpan.FromSeconds(12));
+        deadline.CancelAfter(TimeSpan.FromSeconds(12));
         cancellationToken = deadline.Token;
+
+        var typeField = input.Operation == "typeField";
+        Dictionary<string, string>? additional;
+        HttpRequestMessage? pending;
+        try
+        {
+            additional = input.Operation is "previewMove" or "move" ? MovementFields(input) : null;
+            pending = BuildRequest(input, wit, item, team, additional);
+        }
+        catch (JsonException)
+        {
+            return Error(400, "invalid_operation");
+        }
+
+        using var request = pending;
+        if (request is null && !(typeField && Field(input.Field)))
+            return Error(400, "invalid_operation");
 
         try
         {
-            using var request = BuildRequest(input, wit, item, team);
-            if (request is null)
-                return Error(400, "invalid_operation");
+            if (request?.Method == HttpMethod.Get)
+                return await RespondAsync(input.Operation, request, auth, cancellationToken);
 
-            if (request.Method != HttpMethod.Get)
+            // Resolve type-specific metadata and writes only inside the requested team.
+            var (status, snapshot) = await ReadAsync(item + Version + "&$expand=Relations", auth, cancellationToken);
+            if (status != 200)
+                return Error(status, "item_unavailable");
+            if (snapshot["id"]?.GetValue<int>() != input.WorkItemId || snapshot["fields"] is not JsonObject fields
+                || !string.Equals(fields["System.TeamProject"]?.GetValue<string>(), input.Project, StringComparison.OrdinalIgnoreCase))
+                return Error(403, "wrong_project");
+            if (request?.Method == HttpMethod.Patch && snapshot["rev"]?.GetValue<int>() != input.Revision)
+                return Error(409, "revision_changed");
+
+            var (areaStatus, settings) = await ReadAsync(team + "/teamsettings/teamfieldvalues" + Version, auth, cancellationToken);
+            if (areaStatus != 200)
+                return Error(areaStatus, "team_unavailable");
+            if (!TeamIncludes(settings, fields["System.AreaPath"]?.GetValue<string>()))
+                return Error(403, "outside_team");
+
+            if (typeField || additional is not null)
             {
-                // Recheck the exact project and team on the MCP before any publication.
-                var (status, snapshot) = await ReadAsync(item + Version + "&$expand=Relations", auth, cancellationToken);
-                if (status != 200)
-                    return Error(status, "item_unavailable");
-                if (snapshot["id"]?.GetValue<int>() != input.WorkItemId || snapshot["fields"] is not JsonObject fields
-                    || !string.Equals(fields["System.TeamProject"]?.GetValue<string>(), input.Project, StringComparison.OrdinalIgnoreCase))
-                    return Error(403, "wrong_project");
-                if (request.Method == HttpMethod.Patch)
+                var kind = fields["System.WorkItemType"]?.GetValue<string>();
+                if (!Segment(kind))
+                    return Error(400, "invalid_item_type");
+
+                var typeFields = $"{wit}/workitemtypes/{Uri.EscapeDataString(kind)}/fields";
+                if (typeField && input.Field is not null)
                 {
-                    if (snapshot["rev"]?.GetValue<int>() != input.Revision)
-                        return Error(409, "revision_changed");
-                    if (!IsAssignment(input) && !CanMove(input, snapshot, fields))
-                        return Error(400, "invalid_transition");
+                    using var metadata = new HttpRequestMessage(HttpMethod.Get, TypeFieldUrl(typeFields, input.Field));
+                    return await RespondAsync(input.Operation, metadata, auth, cancellationToken);
                 }
 
-                var (areaStatus, settings) = await ReadAsync(team + "/teamsettings/teamfieldvalues" + Version, auth, cancellationToken);
-                if (areaStatus != 200)
-                    return Error(areaStatus, "team_unavailable");
-                if (!TeamIncludes(settings, fields["System.AreaPath"]?.GetValue<string>()))
-                    return Error(403, "outside_team");
-                if (request.Method == HttpMethod.Patch && !IsAssignment(input) && input.FieldsJson is not null)
+                if (additional is null || input.Board is null)
+                    return Error(400, "invalid_operation");
+                var (boardStatus, board) = await ReadAsync(BoardUrl(team, input.Board), auth, cancellationToken);
+                if (boardStatus != 200)
+                    return Error(boardStatus, "board_unavailable");
+                if (!ForwardMove(input, board, fields, kind))
+                    return Error(400, "invalid_transition");
+
+                // Bound parallel metadata reads without multiplying a full round trip by every field.
+                foreach (var batch in additional.Chunk(3))
                 {
-                    foreach (var property in JsonSerializer.Deserialize<JsonElement>(input.FieldsJson).EnumerateObject())
-                    {
-                        if (property.Name is Evidence or Observed or Proceed or Success)
-                            continue;
-                        if (fields[property.Name] is not null && fields[property.Name]?.ToString() != ""
-                            || !MeasurementFields.Contains(property.Name) &&
-                            !await RequiredTextAsync(input, property, auth, wit, item, cancellationToken))
-                            return JsonSerializer.Serialize(new { status = 400, body = new { code = "unsupported_field", field = property.Name } });
-                    }
+                    var checks = await Task.WhenAll(batch.Select(field =>
+                        CheckFieldAsync(wit, typeFields, field.Key, field.Value, auth, cancellationToken)));
+                    if (checks.FirstOrDefault(error => error is not null) is { } failure)
+                        return failure;
                 }
             }
 
-            var result = await SendAsync(request, auth, cancellationToken);
-            var body = result.Status is 200 or 201 ? WorkflowBoardResponse.Select(input.Operation, result.Body)
-                : result.Status == 400 ? WorkflowBoardResponse.Validation(result.Body) : new JsonObject();
-            return JsonSerializer.Serialize(new { status = result.Status, body });
+            return request is null ? Error(400, "invalid_operation")
+                : await RespondAsync(input.Operation, request, auth, cancellationToken);
         }
         catch (Exception e) when (e is HttpRequestException or IOException or JsonException or InvalidOperationException
             or FormatException or OperationCanceledException or ArgumentException)
         {
-            // Never return provider exceptions, credentials or raw validation values.
             return Error(502, "unconfirmed_response");
         }
     }
 
-    private static bool Segment(string? value) =>
+    private async Task<string> RespondAsync(string operation, HttpRequestMessage request,
+        AuthenticationHeaderValue auth, CancellationToken cancellationToken)
+    {
+        var result = await SendAsync(request, auth, cancellationToken);
+        var body = result.Status is 200 or 201 ? WorkflowBoardResponse.Select(operation, result.Body)
+            : result.Status == 400 ? WorkflowBoardResponse.Validation(result.Body) : new JsonObject();
+        return JsonSerializer.Serialize(new { status = result.Status, body });
+    }
+
+    private static bool Segment([NotNullWhen(true)] string? value) =>
         value is { Length: > 0 and <= 256 } and not "." and not ".." && value.Trim() == value
         && !value.Any(char.IsControl) && value.IndexOfAny(['/', '\\', '?', '#', '%', ':']) < 0;
 
@@ -132,37 +152,51 @@ public sealed class WorkflowBoardClient(HttpClient http, IOptions<AzureDevOpsOpt
             (area.Equals(prefix, StringComparison.OrdinalIgnoreCase)
              || row["includeChildren"]?.GetValue<bool>() == true && area.StartsWith(prefix + "\\", StringComparison.OrdinalIgnoreCase)));
 
-    private static bool CanMove(WorkflowBoardOperation input, JsonObject data, JsonObject fields)
+    private static string BoardUrl(string team, string board) =>
+        $"{team}/boards/{Uri.EscapeDataString(board)}{Version}";
+
+    private static string TypeFieldUrl(string typeFields, string field) =>
+        $"{typeFields}/{field}{Version}&$expand=All";
+
+    // Process-specific sequencing belongs to the caller. Reject backward, ambiguous or
+    // unmapped changes using the team's live board and the actual item type.
+    private static bool ForwardMove(WorkflowBoardOperation input, JsonObject board, JsonObject fields, string kind)
     {
-        var index = Array.IndexOf(States, input.State);
-        return index > 0 && fields["System.State"]?.GetValue<string>() == States[index - 1]
-            && fields["System.WorkItemType"]?.GetValue<string>() == "Experiment"
-            && fields["Custom.BlockedStandard"]?.GetValue<bool>() != true
-            && (data["relations"] is not JsonArray links ||
-                !links.Any(link => link?["rel"]?.GetValue<string>() == "System.LinkTypes.Dependency-Reverse"))
-            && (input.State != "Closed" || PreservesDecisions(input, fields));
+        if (board["name"]?.GetValue<string>() != input.Board || board["columns"] is not JsonArray columns
+            || board["fields"]?["columnField"]?["referenceName"]?.GetValue<string>() is not { Length: > 0 } key
+            || fields[key]?.GetValue<string>() is not { Length: > 0 } currentColumn
+            || fields["System.State"]?.GetValue<string>() is not { Length: > 0 } currentState
+            || currentState == input.State)
+            return false;
+
+        int source = -1, target = -1;
+        for (var i = 0; i < columns.Count; i++)
+        {
+            var column = columns[i];
+            var state = column?["stateMappings"]?[kind]?.GetValue<string>();
+            if (state == currentState && column?["name"]?.GetValue<string>() == currentColumn)
+            {
+                if (source >= 0) return false;
+                source = i;
+            }
+            if (state == input.State)
+            {
+                if (target >= 0) return false;
+                target = i;
+            }
+        }
+        return source >= 0 && target > source;
     }
 
-    private static bool PreservesDecisions(WorkflowBoardOperation input, JsonObject fields)
-    {
-        // Patch already requires both decisions. A failed experiment can close, but
-        // the host must never reverse a recorded result or a pilot decision.
-        var closing = JsonSerializer.Deserialize<JsonElement>(input.FieldsJson!);
-        return Matches(Success) && Matches(Proceed);
-
-        bool Matches(string key) => fields[key]?.GetValue<string>() is null or ""
-            || fields[key]!.GetValue<string>() == closing.GetProperty(key).GetString();
-    }
-
-    private static HttpRequestMessage? BuildRequest(WorkflowBoardOperation input, string wit, string item, string team)
+    private static HttpRequestMessage? BuildRequest(WorkflowBoardOperation input, string wit, string item,
+        string team, Dictionary<string, string>? additional)
     {
         var path = input.Operation switch
         {
             "item" => item + Version + "&$expand=Relations",
             "areas" => team + "/teamsettings/teamfieldvalues" + Version,
-            "board" => team + "/boards/" + Uri.EscapeDataString(input.Board) + Version,
+            "board" when input.Board is not null => BoardUrl(team, input.Board),
             "field" when Field(input.Field) => $"{wit}/fields/{input.Field}{Version}",
-            "typeField" when Field(input.Field) => $"{wit}/workitemtypes/Experiment/fields/{input.Field}{Version}&$expand=All",
             "update" when input.Revision > 0 => $"{item}/updates/{input.Revision}{Version}",
             "comments" => item + "/comments" + CommentsVersion + "&$top=50&order=desc",
             "comment" when input.CommentId > 0 => $"{item}/comments/{input.CommentId}{CommentsVersion}",
@@ -172,7 +206,7 @@ public sealed class WorkflowBoardClient(HttpClient http, IOptions<AzureDevOpsOpt
             return new HttpRequestMessage(HttpMethod.Get, path);
 
         if (input.Operation == "postComment" && input.Html is { Length: > 0 and <= 1048576 } html
-            && Regex.IsMatch(html, @"\bWF-[0-9a-f]{32}\b") && html.Contains("data:image/png;base64,", StringComparison.Ordinal))
+            && !string.IsNullOrWhiteSpace(html))
         {
             return new HttpRequestMessage(HttpMethod.Post, item + "/comments" + CommentsVersion + "&format=html")
             {
@@ -182,12 +216,17 @@ public sealed class WorkflowBoardClient(HttpClient http, IOptions<AzureDevOpsOpt
         if (IsAssignment(input))
             return AssignmentRequest(input, item);
 
-        if (input.Operation is not ("previewMove" or "move") || input.Board != "Delivery Flow"
-            || input.Revision is not > 0 || Array.IndexOf(States, input.State) < 1)
+        if (additional is null)
             return null;
-        var patch = Patch(input);
-        return patch is null ? null : new HttpRequestMessage(HttpMethod.Patch,
-            item + Version + (input.Operation == "previewMove" ? "&validateOnly=true" : ""))
+        var patch = new List<object>
+        {
+            new { op = "test", path = "/rev", value = input.Revision },
+            new { op = "add", path = "/fields/System.State", value = input.State }
+        };
+        foreach (var (name, value) in additional)
+            patch.Add(new { op = "add", path = "/fields/" + name, value });
+
+        return new HttpRequestMessage(HttpMethod.Patch, item + Version + (input.Operation == "previewMove" ? "&validateOnly=true" : ""))
         {
             Content = new StringContent(JsonSerializer.Serialize(patch), Encoding.UTF8, "application/json-patch+json")
         };
@@ -224,73 +263,64 @@ public sealed class WorkflowBoardClient(HttpClient http, IOptions<AzureDevOpsOpt
         };
     }
 
-    private static List<object>? Patch(WorkflowBoardOperation input, string? omit = null)
+    private static Dictionary<string, string>? MovementFields(WorkflowBoardOperation input)
     {
-        if (input.FieldsJson?.Length > 262144)
+        if (input.Board is null || input.Revision is not > 0 || input.State is not { Length: > 0 and <= 256 } state
+            || state.Trim() != state || state.Any(char.IsControl) || input.FieldsJson?.Length > 262144)
             return null;
+
         var fields = JsonSerializer.Deserialize<JsonElement>(input.FieldsJson ?? "{}");
         if (fields.ValueKind != JsonValueKind.Object)
             return null;
-        var patch = new List<object>
-        {
-            new { op = "test", path = "/rev", value = input.Revision },
-            new { op = "add", path = "/fields/System.State", value = input.State }
-        };
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var additional = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var property in fields.EnumerateObject())
         {
-            if (property.Name == omit)
-                continue;
-            if (seen.Count >= 24 || !seen.Add(property.Name) || property.Value.ValueKind != JsonValueKind.String
-                || property.Value.GetString() is not { Length: > 0 } value)
+            if (additional.Count >= 24 || !Field(property.Name)
+                || Regex.IsMatch(property.Name, "credential|password|secret|token|signature|permission|approval|identity|assigned|owner",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+                || property.Value.ValueKind != JsonValueKind.String
+                || property.Value.GetString() is not { Length: > 0 and <= 131072 } value
+                || string.IsNullOrWhiteSpace(value) || !additional.TryAdd(property.Name, value))
                 return null;
-            var allowed = property.Name switch
-            {
-                Success or Proceed => input.State == "Closed" && value is "Yes" or "No",
-                Evidence => input.State is "Validation" or "Closed" && value.Length <= 131072 && !string.IsNullOrWhiteSpace(value),
-                Observed => input.State is "Validation" or "Closed" && value.Length <= 255 && !string.IsNullOrWhiteSpace(value),
-                _ => Field(property.Name) && !Regex.IsMatch(property.Name,
-                    "approv|aprov|success|proceed|evidence|observedresult|blocked|owner|identity|assigned|permission|score|migrat|ignored|credential|password|secret|token|signature",
-                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) && value.Length <= 255
-                    && !value.Any(char.IsControl) && value.IndexOfAny(['<', '>']) < 0
-            };
-            if (!allowed)
-                return null;
-            patch.Add(new { op = "add", path = "/fields/" + property.Name, value });
         }
-        if (input.State == "Closed" && !seen.IsSupersetOf([Observed, Evidence, Success, Proceed]))
-            return null;
-        return patch;
+        return additional;
     }
 
-    // A client cannot extend the field allowlist. Azure must reject this exact
-    // transition without the new field, and the live schema must permit the value.
-    private async Task<bool> RequiredTextAsync(WorkflowBoardOperation input, JsonProperty property,
-        AuthenticationHeaderValue auth, string wit, string item, CancellationToken ct)
+    private async Task<string?> CheckFieldAsync(string wit, string typeFields, string name, string value,
+        AuthenticationHeaderValue auth, CancellationToken ct)
     {
-        var field = property.Name;
-        var (status, info) = await ReadAsync($"{wit}/fields/{field}{Version}", auth, ct);
-        if (status != 200 || info["referenceName"]?.GetValue<string>() != field
-            || info["type"]?.GetValue<string>() != "string" || info["isIdentity"]?.GetValue<bool>() == true
-            || info["readOnly"]?.GetValue<bool>() == true)
-            return false;
-        var (typeStatus, metadata) = await ReadAsync($"{wit}/workitemtypes/Experiment/fields/{field}{Version}&$expand=All", auth, ct);
-        if (typeStatus != 200 || metadata["referenceName"]?.GetValue<string>() != field
-            || metadata["allowedValues"] is JsonArray { Count: > 0 } choices
-            && !choices.Any(v => v?.GetValue<string>() == property.Value.GetString()))
-            return false;
+        var (status, info) = await ReadAsync($"{wit}/fields/{name}{Version}", auth, ct);
+        if (status != 200)
+            return Error(status, "field_unavailable");
 
-        using var preview = new HttpRequestMessage(HttpMethod.Patch, item + Version + "&validateOnly=true")
+        var type = info["type"]?.GetValue<string>();
+        if (info["referenceName"]?.GetValue<string>() != name || info["isIdentity"]?.GetValue<bool>() == true
+            || info["readOnly"]?.GetValue<bool>() == true || type is not ("string" or "plainText" or "html")
+            || type == "string" && (value.Length > 255 || value.Any(char.IsControl) || value.IndexOfAny(['<', '>']) >= 0))
+            return UnsupportedField(name);
+
+        var (typeStatus, metadata) = await ReadAsync(TypeFieldUrl(typeFields, name), auth, ct);
+        if (typeStatus != 200)
+            return Error(typeStatus, "field_unavailable");
+        if (metadata["referenceName"]?.GetValue<string>() != name
+            || metadata["readOnly"]?.GetValue<bool>() == true || metadata["isIdentity"]?.GetValue<bool>() == true)
+            return UnsupportedField(name);
+
+        if (metadata["allowedValues"] is JsonArray { Count: > 0 } choices
+            && !choices.Any(v => v?.GetValue<string>() == value))
         {
-            Content = new StringContent(JsonSerializer.Serialize(Patch(input, field)), Encoding.UTF8, "application/json-patch+json")
-        };
-        var (previewStatus, errors) = await SendAsync(preview, auth, ct);
-        return previewStatus == 400 && WorkflowBoardResponse.Validation(errors)["customProperties"]?["RuleValidationErrors"] is JsonArray rules
-            && rules.Any(rule => rule?["fieldReferenceName"]?.GetValue<string>() == field &&
-                rule["fieldStatusFlags"]?.GetValue<string>().Split(',', StringSplitOptions.TrimEntries)
-                    .Any(flag => flag.Equals("Required", StringComparison.OrdinalIgnoreCase)
-                         || flag.Equals("InvalidEmpty", StringComparison.OrdinalIgnoreCase)) == true);
+            // Preserve the rule shape used by clients to prompt for a valid choice.
+            var rule = new { fieldReferenceName = name, fieldStatusFlags = "InvalidListValue" };
+            var body = new { typeKey = "RuleValidationException", customProperties = new { RuleValidationErrors = new[] { rule } } };
+            return JsonSerializer.Serialize(new { status = 400, body });
+        }
+
+        return null;
     }
+
+    private static string UnsupportedField(string name) =>
+        JsonSerializer.Serialize(new { status = 400, body = new { code = "unsupported_field", field = name } });
 
     private async Task<(int Status, JsonObject Body)> ReadAsync(string url, AuthenticationHeaderValue auth, CancellationToken ct)
     {
