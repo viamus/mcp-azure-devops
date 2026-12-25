@@ -89,7 +89,7 @@ public sealed class GitHistoryTools(IAzureDevOpsService service, IAzureDevOpsOrg
     [Description("Reads complete text file content at an explicit branch, tag, or full commit SHA. Metadata and content are pinned to one resolved commit. Use commit revisions from get_commit_diff for stable old/new comparisons. Binary content is identified and not returned as text.")]
     public async Task<string> GetFileAtVersion(
         [Description("The repository name or ID")] string repositoryNameOrId,
-        [Description("The file path, e.g. /.ambevtech/pipelines/pipeline.yml")] string filePath,
+        [Description("The file path, e.g. /pipelines/build.yml")] string filePath,
         [Description("The branch/tag name or full 40-character commit SHA")] string version,
         [Description("Revision type: branch, tag, or commit (default: commit)")] string versionType = "commit",
         [Description("The project name (optional if default project is configured)")] string? project = null,

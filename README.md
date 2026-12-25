@@ -142,15 +142,23 @@ This project implements an MCP server that exposes tools for querying and managi
 
 Both hosts expose the same tools. See [Multiple Organizations / PATs](#multiple-organizations--pats) for organization selection.
 
-### Workflow Host
+### Team board operations
 
-`workflow_board_request` requires the exact organization name from the configured Azure DevOps URL, a project, team, work item ID and operation. The MCP uses its own Azure credential. Reads require work item read access. Mutations also require write access for the target work item.
+`workflow_board_request` supports 13 operations. For every call, supply `organization` (the exact slug from the configured Azure DevOps URL), `project`, `team`, `workItemId` and `operation`. Also supply the team's exact `board` name for `board`, `previewMove` and `move`. The response contains a numeric `status` and a JSON `body`.
 
-- Read the item, team areas, board, field metadata, revisions or comments through the named operations in the tool schema.
-- To change the executor, read `item` and skip the write if the email matches. Run `previewAssign` with the current `revision` and `fieldsJson` containing only `{"System.AssignedTo":"executor@example.org"}`. On success, call `assign` with the same input and read the item again to confirm. This can replace a previous assignee.
-- Use `previewMove` before `move` for consecutive Experiment stages on Delivery Flow. The separate `postComment` operation accepts a formatted Workflow report with a PNG and a correlation marker.
+| Operation | Input and behavior |
+|---|---|
+| `item`, `areas`, `board` | Read the current item and revision, team areas or board columns and state mappings. |
+| `field`, `typeField` | Pass a field reference in `field`. Read its metadata or the allowed values for the item's actual work item type. |
+| `update` | Pass `revision` to read a specific update from the item's history. |
+| `comments`, `comment` | Read recent comments or pass `commentId` to read one comment. |
+| `previewAssign`, `assign` | Pass the current `revision` and a JSON string in `fieldsJson` containing only the assignee's email under `System.AssignedTo`. |
+| `previewMove`, `move` | Pass `board`, the current `revision` and the destination `state`. Use `fieldsJson` for additional editable `Custom.*` text fields supported by Azure metadata. The destination must map to a later column on this team's board for the item's type. |
+| `postComment` | Pass a nonempty HTML comment in `html`. The client controls the layout. Images and markers are optional. |
 
-Both previews use Azure validation without saving. Each patch checks the project, team area and revision. After a conflict or uncertain write, read the current item or comments before deciding whether to retry.
+The client chooses the intended action and obtains authorization. Azure DevOps enforces permissions and process rules for the configured identity. Reads require work item read access. Writes also require write access to the target item.
+
+Read `item` first. Preview an assignment or move without saving, then submit the same values and revision if validation succeeds. Read the item again to verify the change. After a conflict or an uncertain response, inspect the current item and its history or comments before deciding whether to retry.
 
 ### Work Item Tools
 
@@ -330,7 +338,7 @@ The server supports one PAT per configured Azure DevOps organization. Existing s
 - `AzureDevOps:PersonalAccessToken`
 - `AzureDevOps:DefaultProject`
 
-For multiple PATs, configure `AzureDevOps:Organizations` with `Name`, `OrganizationUrl`, `PersonalAccessToken`, and optional `DefaultProject`. Set `AzureDevOps:DefaultOrganization` to choose the fallback organization. Tool calls can pass `organization` as the configured `Name`, the full organization URL, or the organization slug from `https://dev.azure.com/{slug}`.
+For multiple PATs, configure `AzureDevOps:Organizations` with `Name`, `OrganizationUrl`, `PersonalAccessToken`, and optional `DefaultProject`. Set `AzureDevOps:DefaultOrganization` to choose the fallback organization. For `workflow_board_request`, always use the exact organization slug. Other tools accept `organization` as the configured `Name`, the full organization URL, or the organization slug from `https://dev.azure.com/{slug}`.
 
 ---
 

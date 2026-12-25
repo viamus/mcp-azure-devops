@@ -18,11 +18,10 @@ public enum WorkflowAction
 public sealed class WorkflowBoardTools(WorkflowBoardClient client)
 {
     [McpServerTool(Name = "workflow_board_request")]
-    [Description("Workflow Host board operations. Read item, areas, board, typeField, field, update, comments or comment. " +
+    [Description("Team board operations. Read item, areas, board, typeField, field, update, comments or comment. " +
         "Use previewAssign before assign to validate an executor email in System.AssignedTo at a revision. " +
         "Use previewMove to validate transitions. Only assign, move and postComment write and require authorization. " +
-        "Both move operations need a revision and the next Experiment state. Closing from Validation requires " +
-        "ObservedResult, ExperimentEvidence and separate Yes/No values for Success and Proceed in fieldsJson. " +
+        "Both move operations require the board name, revision and a forward state mapped for the item type. " +
         "Returns status and body. Never replay an uncertain write.")]
     public Task<string> WorkflowBoardRequest(
         [Description("Exact organization name in the dev.azure.com URL")] string organization,
@@ -30,13 +29,13 @@ public sealed class WorkflowBoardTools(WorkflowBoardClient client)
         string team,
         int workItemId,
         WorkflowAction operation,
-        string board = "Delivery Flow",
-        [Description("Experiment field reference name")] string? field = null,
+        [Description("Team board name, required for board, previewMove and move")] string? board = null,
+        [Description("Custom field reference name")] string? field = null,
         int? revision = null,
         int? commentId = null,
         string? state = null,
-        [Description("JSON object of one System.AssignedTo email for assignment or validated Experiment fields for moves")] string? fieldsJson = null,
-        [Description("Shared formatted comment containing its WF marker and PNG")] string? html = null,
+        [Description("JSON object of one System.AssignedTo email for assignment or editable custom text fields for moves")] string? fieldsJson = null,
+        [Description("Non-empty HTML supplied by the caller, sent unchanged")] string? html = null,
         CancellationToken cancellationToken = default) =>
         client.ExecuteAsync(new(organization, project, team, workItemId, operation.ToString(), board, field, revision,
             commentId, state, fieldsJson, html), cancellationToken);

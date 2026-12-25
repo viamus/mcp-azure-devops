@@ -108,20 +108,29 @@ internal static class WorkflowBoardResponse
             }
         }
 
-        // Some Azure processes return TF401320 with display names only. Reconstruct
-        // recognized labels rather than returning the original error text.
         var result = new JsonObject
         {
             ["typeKey"] = "RuleValidationException",
             ["customProperties"] = new JsonObject { ["RuleValidationErrors"] = rows }
         };
-        if (rows.Count == 0 && data["message"]?.GetValue<string>() is { } text && text.StartsWith("TF401320:", StringComparison.Ordinal))
+
+        // Some processes return display labels only. Rebuild the required-field
+        // fragments without forwarding rejected values or provider diagnostics.
+        if (rows.Count == 0 && data["message"] is JsonValue message && message.TryGetValue<string>(out var text)
+            && text is { Length: <= 16384 } && text.StartsWith("TF401320:", StringComparison.Ordinal))
         {
-            string[] labels = ["Metric Description Standard", "Metric Unit of Measurement Standard", "Target Standard",
-                "Metric Official Source Standard", "AI Accelerated Standard", "AI Tool Standard", "Type of AI Assistance Delivery Standard",
-                "AI Stage Delivery Standard", "AI Other Tool Standard", "ADR Require Standard", "Link"];
-            var errors = labels.Select(label => $"field {label}. Error code: Required").Where(text.Contains);
-            result["message"] = "TF401320: " + string.Join(". ", errors);
+            const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+            const string required = @"\bfield (?<label>[\p{L}][\p{L}\p{M}\p{Nd} _()-]{0,127})\. Error code: Required(?=[.,;\s]|\z)";
+            const string sensitive = @"credential|password|secret|token|signature|bearer|(?:api|access|private)[ _-]?key";
+            var errors = Regex.Matches(text, required, options)
+                .Select(match => match.Groups["label"].Value)
+                .Where(label => !label.EndsWith(' ') && !Regex.IsMatch(label, sensitive, options))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(16)
+                .Select(label => $"field {label}. Error code: Required")
+                .ToArray();
+            if (errors.Length > 0)
+                result["message"] = "TF401320: " + string.Join(". ", errors);
         }
         return result;
     }
