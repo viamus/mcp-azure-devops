@@ -4,10 +4,18 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-25
+
 ### Added
 
-- `complete_pull_request_with_policy_override` requests completion of an active pull request with an explicit override reason and Azure DevOps permission enforcement.
-- A .NET 10 STDIO host in `src/Viamus.Azure.Devops.Mcp.Stdio`, sharing Azure DevOps tools and configuration with the HTTP host through `Viamus.Azure.Devops.Mcp.Core`.
+- Work item activity and transition history for one or several items, including time spent in each state and column (#18).
+- Work item relationships and hierarchy trees for tracing parents, children, dependencies and tests (#19).
+- Explicit pull request auto-completion controls through `set_pull_request_auto_complete` (#21).
+- Git references, commit history, file contents at a revision, changed-file comparisons, branch policy configuration and pull request policy evaluations (#22).
+- `workflow_board_request` for board reads, revision-checked executor assignments and Experiment transitions, validation previews and formatted Workflow Host comments (#24).
+- `add_work_item_comment_with_image` uploads an image, attaches it to a work item and embeds it in an HTML or Markdown comment (#25).
+- `complete_pull_request_with_policy_override` requests completion of an active pull request with an explicit override reason and Azure DevOps permission enforcement (#23).
+- A .NET 10 STDIO host in `src/Viamus.Azure.Devops.Mcp.Stdio`, sharing Azure DevOps tools and configuration with the HTTP host through `Viamus.Azure.Devops.Mcp.Core` (#20).
 - Centralized MCP tool errors with `isError`, actionable messages, stable error codes, HTTP status when available, and a transient-failure indicator for PAT/authentication, permission, resource, rate-limit, network, timeout, configuration, and unexpected failures.
 - Local HTTP and STDIO protocol integration tests, including a simulated Azure DevOps authentication failure over HTTP, safe handling of unsupported insecure Basic authentication, and continued tool discovery after failures.
 - A STDIO configuration and error recovery guide, covering both transports, multiple organizations, PAT replacement, and protocol diagnostics.
@@ -18,7 +26,7 @@ All notable changes to this project are documented in this file.
 - Wiki reads no longer interpret authentication failures as missing resources based on exception message text.
 - Existing tool validation error responses now also set the MCP failure flag.
 - STDIO runtime logs go to stderr and configuration loads relative to the executable.
-- Documentation now includes all 49 tools, the shared Core layout, direct .NET configuration, current PAT scopes, and HTTP API key header options.
+- Documentation now includes all 60 tools, the shared Core layout, direct .NET configuration, current PAT scopes, and HTTP API key header options.
 
 ## [1.3.0] - 2026-07-20
 
@@ -46,4 +54,6 @@ All notable changes to this project are documented in this file.
 - To use more than one organization, configure `AzureDevOps:DefaultOrganization` and `AzureDevOps:Organizations`, or the equivalent environment variables documented in `.env.example`.
 - Clients that used the removed analytics tools must migrate those workflows before upgrading.
 
+[Unreleased]: https://github.com/viamus/mcp-azure-devops/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/viamus/mcp-azure-devops/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/viamus/mcp-azure-devops/compare/v1.2.0...v1.3.0
