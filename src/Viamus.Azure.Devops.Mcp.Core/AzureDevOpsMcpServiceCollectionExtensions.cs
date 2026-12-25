@@ -28,6 +28,9 @@ public static class AzureDevOpsMcpServiceCollectionExtensions
         // The service and its Azure SDK clients are constructed only when a tool uses them.
         services.TryAddSingleton<IAzureDevOpsService, AzureDevOpsService>();
 
+        services.AddHttpClient<WorkflowBoardClient>(client => client.Timeout = TimeSpan.FromSeconds(20))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+
         return services.AddMcpServer()
             .WithToolsFromAssembly(typeof(GitTools).Assembly)
             .WithAzureDevOpsErrorHandling();

@@ -140,7 +140,17 @@ This project implements an MCP server that exposes tools for querying and managi
 
 ## Available Tools
 
-Both hosts expose the same 58 tools. All tools accept an optional `organization` selector; see [Multiple Organizations / PATs](#multiple-organizations--pats).
+Both hosts expose the same tools. See [Multiple Organizations / PATs](#multiple-organizations--pats) for organization selection.
+
+### Workflow Host
+
+`workflow_board_request` requires the exact organization name from the configured Azure DevOps URL, a project, team, work item ID and operation. The MCP uses its own Azure credential. Reads require work item read access. Mutations also require write access for the target work item.
+
+- Read the item, team areas, board, field metadata, revisions or comments through the named operations in the tool schema.
+- To change the executor, read `item` and skip the write if the email matches. Run `previewAssign` with the current `revision` and `fieldsJson` containing only `{"System.AssignedTo":"executor@example.org"}`. On success, call `assign` with the same input and read the item again to confirm. This can replace a previous assignee.
+- Use `previewMove` before `move` for consecutive Experiment stages on Delivery Flow. The separate `postComment` operation accepts a formatted Workflow report with a PNG and a correlation marker.
+
+Both previews use Azure validation without saving. Each patch checks the project, team area and revision. After a conflict or uncertain write, read the current item or comments before deciding whether to retry.
 
 ### Work Item Tools
 
